@@ -50,7 +50,15 @@
     "test:abc-integration": "node --import tsx --test tests/attempt-abc-integration.test.mjs",
     "test:abc-integration-browser": "node --import tsx --test tests/abc-integration.browser.mjs",
     "test:authority-admission": "node --import tsx --test tests/authority-admission.test.mjs tests/authority-remediation.test.mjs tests/authority-r2.test.mjs tests/authority-r2-bytes.test.mjs tests/authority-r3.test.mjs tests/authority-r4.test.mjs tests/authority-r5.test.mjs tests/authority-r6.test.mjs tests/authority-r7.test.mjs tests/authority-r8.test.mjs",
-    "test:authority-admission-browser": "node --import tsx --test --test-concurrency=1 tests/authority-admission.browser.mjs tests/authority-remediation.browser.mjs tests/authority-remediation-ui.browser.mjs tests/authority-r2.browser.mjs tests/authority-r2-ui.browser.mjs tests/authority-r3.browser.mjs tests/authority-r4.browser.mjs tests/authority-r5.browser.mjs tests/authority-r6.browser.mjs tests/authority-r7.browser.mjs tests/authority-r8.browser.mjs"
+    "test:authority-admission-browser": "node --import tsx --test --test-concurrency=1 tests/authority-admission.browser.mjs tests/authority-remediation.browser.mjs tests/authority-remediation-ui.browser.mjs tests/authority-r2.browser.mjs tests/authority-r2-ui.browser.mjs tests/authority-r3.browser.mjs tests/authority-r4.browser.mjs tests/authority-r5.browser.mjs tests/authority-r6.browser.mjs tests/authority-r7.browser.mjs tests/authority-r8.browser.mjs",
+    "test:calendar:gas": "node --test dev/calendar-approval-gas/test/*.test.cjs",
+    "check:calendar:gas": "node scripts/check-calendar-gas-candidate.mjs",
+    "typecheck:calendar": "tsc --noEmit -p tests/tsconfig.calendar.json",
+    "test:calendar:api": "node --import tsx --test tests/calendar-draft.test.mjs tests/calendar-approval.test.mjs",
+    "test:calendar:ui": "node --test tests/calendar-draft-ui.test.mjs",
+    "test:calendar:browser": "node --test tests/calendar-draft.browser.mjs",
+    "test:calendar:main-exclusion": "node --test tests/calendar-main-exclusion.test.mjs",
+    "test:calendar:function": "node --test tests/calendar-function-startup.test.mjs"
   },
   "dependencies": {
     "@line/liff": "^2.31.2",

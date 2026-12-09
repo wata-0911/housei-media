@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { calendarDeploymentAllowed } from './server/calendar-deployment.ts';
 import { posix, resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +32,7 @@ export default defineConfig(({ command, mode }) => {
   };
   if (command === 'build' && !exporter.result.stamp) console.warn(`G03 B1 export disabled: ${exporter.result.reason}`);
   return {
-    define: exporter.define,
+    define: { ...exporter.define, __CALENDAR_DEV_ALLOWED__: JSON.stringify(calendarDeploymentAllowed()) },
     plugins: [react(), exporter.plugin, {
       name: 'isolated-attempt-workbench',
       enforce: 'pre',
