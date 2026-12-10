@@ -1,5 +1,5 @@
 import { effectiveRecognitionForAdmission } from './graduationProfile';
-import { sourceEvidence, type ImportedCourseAchievement, type ImportedStudyRecord } from '../gradeImport/gradeImportApply';
+import { academicYearFromDate, isNativeComponentSnapshot, schoolingAcademicYear, sourceEvidence, type ImportedCourseAchievement, type ImportedStudyRecord } from '../gradeImport/gradeImportApply';
 import type { CurriculumCourse, GraduationProfile, Mapping, PlannerCatalog } from '../plannerCatalog';
 import { exactImportedCurriculumId } from './officialCourseCredits';
 import { REPEATABLE_CREDIT_RULES } from './repeatableRules';
@@ -33,6 +33,7 @@ export type OfficialGraduationFact = {
     | { kind: 'unknown' | 'out_of_scope'; reason: OfficialUnknownReason };
   diagnostics: string[];
   repeatableEvidence?: OfficialRepeatableEvidence;
+  englishSchoolingEvidence?: { verifiedSourceCredits: number; countableCredits: number; unresolved: boolean };
 };
 /** Final, exclusive allocation input. No annual Offering or PlannerItem is synthesized. */
 export type OfficialAllocationInput = {
@@ -51,7 +52,9 @@ export type DerivedOfficialGraduationFacts = {
  * This classifies evidence only; it does not resolve or combine official aggregates.
  */
 export function officialFactCreditState(fact: Pick<OfficialGraduationFact, 'sourceRows'> & Partial<Pick<OfficialGraduationFact, 'diagnostics'>>) {
-  const conflict = fact.diagnostics?.includes('repeatable_aggregate_conflict') || fact.diagnostics?.includes('repeatable_source_conflict');
+  const conflict = fact.diagnostics?.includes('repeatable_aggregate_conflict')
+    || fact.diagnostics?.includes('repeatable_source_conflict')
+    || fact.diagnostics?.includes('english_schooling_evidence_conflict');
   return {
     allZero: !conflict && fact.sourceRows.length > 0 && fact.sourceRows.every(row => row.earnedCreditsTotal === 0),
     hasPositive: fact.sourceRows.some(row => row.earnedCreditsTotal !== null && row.earnedCreditsTotal > 0),
@@ -154,6 +157,142 @@ function isSafeLawPartialSchooling(
     && (row.additionalEnrollment === null || row.additionalEnrollment === 0);
 }
 
+const englishSchoolingMappingId = '740cce61-61ab-48bb-ad52-5a404b4940b8';
+const nativeSchoolingTerms = new Set(['春', '夏', '秋', '冬', '地', '週', '通', 'ゴ', 'メ']);
+const mediaEnglishDeliveries = new Set(['前期メディア', '後期メディア']);
+
+const passingEnglishGrades = new Set(['S', 'A+', 'A', 'A-', 'B+', 'B', 'B-', 'C+', 'C', 'C-']);
+const englishDeliveryTerms: Readonly<Record<string, string>> = { 春: '春期', 夏: '夏期', 秋: '秋期', 冬: '冬期' };
+const regularEnglishDeliveries = new Set(Object.values(englishDeliveryTerms));
+
+type EnglishSlot = {
+  index: number;
+  year: number | null;
+  term: string;
+  date: string | null;
+  kind: 'unawarded' | 'award' | 'uncertain';
+  opening: string | null;
+};
+
+function englishOpeningEvidence(
+  row: ImportedCourseAchievement, year: number | null, term: string, catalog: PlannerCatalog, courseId: string,
+) {
+  const normalizeTitle = (name: string) => name.normalize('NFKC').replace(/\s/g, '');
+  const title = normalizeTitle(row.rawName);
+  const media = term === 'メ'; // shiori p.133: delivery, without a semester.
+  const pinned = catalog.offerings.filter(offering => offering.curriculumCourseId === courseId
+    && offering.method === 'schooling' && offering.resolutionStatus === 'matched' && offering.credits === 1
+    && offering.mappingIds.includes(englishSchoolingMappingId) && offering.subjectCode && offering.classCode);
+  const isMedia = (delivery: string | null) => delivery !== null && mediaEnglishDeliveries.has(delivery);
+  const exactTitles = pinned.filter(offering => normalizeTitle(offering.name) === title);
+  const methodConflict = nativeSchoolingTerms.has(term) && exactTitles.length > 0
+    && exactTitles.every(offering => isMedia(offering.deliveryCategory) !== media);
+  // Only the exact, unique formal title for the source year can contradict a
+  // comparable period. A shortened name or a current opening in a different year cannot.
+  const exactInSourceYear = exactTitles.filter(offering => offering.academicYear === year);
+  const namedDelivery = exactInSourceYear.length === 1 ? exactInSourceYear[0].deliveryCategory : null;
+  const slotDelivery = englishDeliveryTerms[term];
+  const periodConflict = namedDelivery !== null && regularEnglishDeliveries.has(namedDelivery)
+    && slotDelivery !== undefined && namedDelivery !== slotDelivery;
+  // The shorthand メ and the award date cannot identify first or second term.
+  // An exact, unique class in this source year can disambiguate the two.
+  const openings = pinned.filter(offering => {
+    const offeringTitle = normalizeTitle(offering.name);
+    return offering.academicYear === year
+      && (media ? isMedia(offering.deliveryCategory) : offering.deliveryCategory === slotDelivery)
+      && (offeringTitle === title || offeringTitle.split('(')[0] === title);
+  });
+  return {
+    opening: openings.length === 1 ? JSON.stringify([openings[0].subjectCode, openings[0].classCode]) : null,
+    openingConflict: methodConflict || periodConflict,
+  };
+}
+
+function englishSlotDate(value: string): string | null {
+  const parts = /^(\d{2}|\d{4})[/.年](\d{1,2})[/.月](\d{1,2})日?$/.exec(value);
+  if (!parts) return null;
+  const year = parts[1].length === 2 ? '20' + parts[1] : parts[1];
+  const date = [year, parts[2].padStart(2, '0'), parts[3].padStart(2, '0')].join('-');
+  const parsed = new Date(date + 'T00:00:00Z');
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;
+}
+
+function englishRowEvidence(
+  row: ImportedCourseAchievement, records: ImportedStudyRecord[], catalog: PlannerCatalog, courseId: string,
+) {
+  const evidence = sourceEvidence(row);
+  const slots: EnglishSlot[] = [];
+  for (const [index, fields] of (evidence?.[3] ?? []).entries()) {
+    if (!fields.some(field => field.trim())) continue;
+    const [rawYear, rawTerm, date, amount, grade] = fields.map(field => field.trim());
+    const year = schoolingAcademicYear(rawYear);
+    const term = rawTerm.normalize('NFKC');
+    const quantity = /^\d+(?:\.\d+)?$/.test(amount) ? Number(amount) : null;
+    const zero = amount === '' || quantity === 0;
+    const validatedDate = englishSlotDate(date);
+    let kind: EnglishSlot['kind'] = 'uncertain';
+    if (zero && ((!date && !grade) || (validatedDate && grade === 'D'))) kind = 'unawarded';
+    const { opening, openingConflict } = kind === 'unawarded'
+      ? { opening: null, openingConflict: false } : englishOpeningEvidence(row, year, term, catalog, courseId);
+    if (year !== null && nativeSchoolingTerms.has(term) && quantity === 1 && !openingConflict
+      && validatedDate && academicYearFromDate(validatedDate) === year && passingEnglishGrades.has(grade)) kind = 'award';
+    slots.push({ index, year, term, date: validatedDate, kind, opening });
+  }
+  const earned = row.earnedCreditsTotal;
+  const awards = slots.filter(slot => slot.kind === 'award');
+  const eligible = evidence !== null && slots.length > 0 && earned !== null && earned === row.schoolingCreditsTotal
+    && earned === awards.length && !slots.some(slot => slot.kind === 'uncertain')
+    && (row.compositionCredits === null || row.compositionCredits === 1)
+    && (row.recognizedExemption ?? 0) === 0 && (row.additionalEnrollment ?? 0) === 0
+    && evidence[4].every(([raw, status, date]) => raw === '' && status === 'none' && date === null)
+    && evidence[5].every(field => field === '' || field === false);
+
+  const selected = new Set<number>();
+  let projectionMismatch = false;
+  for (const record of records) {
+    if (record.sourceCourseId !== row.id) continue;
+    if (record.source !== 'hosei_import' || record.method !== 'schooling' || !isNativeComponentSnapshot(record, row)) {
+      projectionMismatch = true;
+      continue;
+    }
+    const sourceYear = schoolingAcademicYear(record.rawYear);
+    if (sourceYear === null) continue;
+    if (record.yearSource !== 'source' || record.academicYear !== sourceYear) {
+      projectionMismatch = true;
+      continue;
+    }
+    selected.add(Number(record.fingerprint.at(-1)));
+  }
+  return { slots, awards, eligible, selected, projectionMismatch };
+}
+
+function samePossibleEnglishAttendance(left: EnglishSlot, right: EnglishSlot): boolean {
+  if (left.year !== null && right.year !== null && left.year !== right.year) return false;
+  const distinctOpenings = left.opening !== null && right.opening !== null && left.opening !== right.opening;
+  if (left.date !== null && left.date === right.date) return !distinctOpenings;
+  if (nativeSchoolingTerms.has(left.term) && nativeSchoolingTerms.has(right.term) && left.term !== right.term) return false;
+  return !distinctOpenings;
+}
+
+/** Source slots constrain eligibility and duplicate claims before selected
+ * details are considered. Unawarded registrations do not claim an award. */
+function englishSchoolingEvidence(
+  rows: ImportedCourseAchievement[], records: ImportedStudyRecord[], catalog: PlannerCatalog, courseId: string,
+) {
+  const rowEvidence = rows.map(row => englishRowEvidence(row, records, catalog, courseId));
+  const claims = rowEvidence.flatMap(proof => proof.slots.filter(slot => slot.kind !== 'unawarded'));
+  const undisputed = rowEvidence.flatMap(proof => proof.eligible
+    ? proof.awards.filter(award => !claims.some(other => other !== award && samePossibleEnglishAttendance(award, other)))
+      .map(award => ({ selected: proof.selected.has(award.index) }))
+    : []);
+  const verifiedSourceCredits = undisputed.length;
+  const selectedCredits = undisputed.filter(award => award.selected).length;
+  // p.45 excludes the excess, without invalidating the first four proven S.
+  const countableCredits = Math.min(4, selectedCredits);
+  const unresolved = selectedCredits !== claims.length || rowEvidence.some(proof => !proof.eligible || proof.projectionMismatch);
+  return { verifiedSourceCredits, countableCredits, unresolved };
+}
+
 /** Course.mappingIds is authoritative. scopeIds is diagnostic only. */
 export function deriveOfficialGraduationFacts(
   rows: ImportedCourseAchievement[], records: ImportedStudyRecord[], catalog: PlannerCatalog,
@@ -206,13 +345,15 @@ export function deriveOfficialGraduationFacts(
   const facts: OfficialGraduationFact[] = [], allocations: OfficialAllocationInput[] = [];
   for (const group of groups.values()) {
     const row = group[0], id = exactImportedCurriculumId(row, catalog), course = id ? courses.get(id) : undefined;
+    const englishSchooling = course?.mappingIds.length === 1 && course.mappingIds[0] === englishSchoolingMappingId
+      && catalog.curriculum?.source === 'official_curriculum_mappings_2026' && profile?.curriculumApplicability === 'current_2026';
     const sourceRowIds = group.map(r => r.id);
     const originalGroup = sourceRowIds.flatMap(id => copiesById.get(id) ?? []);
     const repeatable = course && originalGroup.some(r => sourceEvidence(r) !== null) && officialRepeatableRule(department, course);
     const identityConflict = repeatable && originalGroup.some(r => exactImportedCurriculumId(r, catalog) !== id);
     // Exact evidence copies collapse. Competing copies retain every authority
     // tuple in the calculation fact; no aggregate is selected by input order.
-    const retained = repeatable ? [...new Map(originalGroup.map(r => [`${r.id}:${officialRepeatableSourceSignature(r)}`, r])).values()]
+    const retained = repeatable || englishSchooling ? [...new Map(originalGroup.map(r => [`${r.id}:${officialRepeatableSourceSignature(r)}`, r])).values()]
       .sort((a, b) => a.id.localeCompare(b.id) || officialRepeatableSourceSignature(a).localeCompare(officialRepeatableSourceSignature(b))) : group;
     const candidates = course ? [...new Set(course.mappingIds)].flatMap(id => mappings.get(id) ?? [])
       .filter(m => m.scopeId === selectedScopeId || common.has(m.scopeId)).sort((a, b) => a.mappingId.localeCompare(b.mappingId)) : [];
@@ -244,7 +385,9 @@ export function deriveOfficialGraduationFacts(
     if (sourceRowIds.some(id => geographyClaimConflicts.has(id))) {
       hold('duplicate_official_rows', 'geography_source_claim_conflict'); continue;
     }
-    if (group.length > 1 && !repeatable) { hold('duplicate_official_rows', 'conflicting_source_rows'); continue; }
+    if (group.length > 1 && !repeatable && !englishSchooling) {
+      hold('duplicate_official_rows', 'conflicting_source_rows'); continue;
+    }
     if (course.scopeIds.slice().sort().join() !== [...new Set(course.mappingIds.flatMap(id => mappings.get(id)?.scopeId ?? []))].sort().join()) fact.diagnostics.push('scope_ids_differ_from_mapping_scopes');
     if (!course.mappingIds.length || course.mappingIds.some(id => !mappings.has(id))) { hold('mapping_not_found'); continue; }
     if (!candidates.length) { hold('out_of_scope'); continue; }
@@ -265,6 +408,31 @@ export function deriveOfficialGraduationFacts(
       // calculation budget is separate from the independently verified total.
       allocations.push({ fact, mapping: { ...mapping }, credits: proof.evidence.countedCredits,
         completedCredits: proof.evidence.countedCredits, schoolingCredits: proof.evidence.countedCredits });
+      continue;
+    }
+    if (englishSchooling) {
+      const eligibleMapping = common.has(mapping.scopeId) && mapping.category === '外国語' && mapping.field === '英語'
+        && mapping.schoolingOnly && !mapping.mediaOnly && course.curriculumCredits === 1 && mapping.curriculumCredits === 1;
+      if (!eligibleMapping || sourceRowIds.some(id => conflictingIds.has(id))) {
+        hold('special_rule_evidence_required', 'english_schooling_evidence_conflict');
+        continue;
+      }
+      const evidence = englishSchoolingEvidence(group, records, catalog, course.id);
+      fact.englishSchoolingEvidence = evidence;
+      if (evidence.unresolved) {
+        // Known increments may be allocated while unresolved source amounts
+        // still inform the existing graduation-requirement warning layer.
+        hold('special_rule_evidence_required', 'english_schooling_evidence_conflict');
+      } else {
+        fact.allocation = { kind: 'unique', mappingIds: [mapping.mappingId] };
+      }
+      const credits = evidence.countableCredits;
+      if (credits > 0 || !evidence.unresolved) {
+        const awardedFact: OfficialGraduationFact = evidence.unresolved
+          ? { ...fact, allocation: { kind: 'unique', mappingIds: [mapping.mappingId] } }
+          : fact;
+        allocations.push({ fact: awardedFact, mapping: { ...mapping }, credits, completedCredits: credits, schoolingCredits: credits });
+      }
       continue;
     }
     const composition = course.curriculumCredits;

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { transform } from 'esbuild';
 import { openSameOriginAuthority, sameOriginImportedRows, SAME_ORIGIN_AUTHORITY as A } from '../src/planner/candidate2026/sameOriginAuthority.ts';
+import { AUTHORITY as separatedAuthority } from '../src/planner/candidate2026/atomic-media.mjs';
 import { initialState, STORAGE_KEY as P, BACKUP_KEY as R } from '../src/planner/backup/storage.ts';
 import { catalog } from '../src/planner/catalog/catalog.ts';
 import { isMediaSchooling } from '../src/planner/progress/mediaSchooling.ts';
@@ -37,12 +38,12 @@ const data = { schemaVersion: 1, source: 'hosei_web_learning_grade_table', captu
   schoolings: [{ ...empty, rawYear: '2026', year: '2026', rawTerm: 'メ', term: 'メ' }, empty],
 }] };
 const isCurrent = () => true;
-function storeFixture() {
+function storeFixture({ isAdmitted = () => true, checkEnvironment = async () => {} } = {}) {
   const values = new Map(), writes = [];
   let tail = Promise.resolve();
   const options = {
     store: { getItem: key => values.get(key) ?? null, setItem: (key, raw) => { writes.push(key); values.set(key, raw); } },
-    catalog, isAdmitted: () => true, checkEnvironment: async () => {},
+    catalog, isAdmitted, checkEnvironment,
     locks: { request(_name, _options, run) { const next = tail.then(run); tail = next.catch(() => {}); return next; } },
   };
   return { values, writes, open: (factory = openSameOriginAuthority) => factory(options) };
@@ -52,6 +53,12 @@ const exportBackup = async port => {
   await port.exportAuthority(value => { text = value; });
   return text;
 };
+async function assertPortableShare(port, version) {
+  const portable = await exportBackup(port);
+  assert.equal(JSON.parse(portable).format, 'hosei-planner:2026:portable:v' + version);
+  assert.equal((await port.prepareBackupShare('authority', null)).text, portable);
+  assert.equal((await port.prepareBackupShare('authority-original', null)).text, JSON.parse(portable).envelope);
+}
 async function restore(port, text) {
   const input = encode(text);
   const receipt = await port.prepareRestore(input);
@@ -86,6 +93,7 @@ test('empty authority starts in v3; unlinked native media saves and restores wit
     offeringId: null, sourceId: row.id, recordId: record.id, approveV3: false, progress,
   });
   assert.equal(JSON.parse(media.raw).primaryRaw, JSON.parse(plan.raw).primaryRaw);
+  await assertPortableShare(port, 3);
   const [track] = JSON.parse(media.raw).tracks;
   assert.equal(track.offeringId, null);
   assert.equal(track.owner, record.id);
@@ -116,6 +124,7 @@ test('v2 stays read-only on boot; consented v3 preserves source and original str
   const oldBackup = await exportBackup(editor);
   assert.equal(JSON.parse(previous.raw).version, 2);
   assert.equal(JSON.parse(oldBackup).format, 'hosei-planner:2026:portable:v2');
+  await assertPortableShare(editor, 2);
   const oldLoaded = fixture.open(openV2);
   assert.equal((await oldLoaded.refresh()).error, null);
   const update = { offeringId: null, sourceId: source.id, recordId: record.id, approveV3: false,
@@ -274,6 +283,7 @@ test('confirmed legacy carry-forward closes the retained v2 reader and an alread
   const oldPortable = await exportBackup(old);
   const confirmed = await active.save(restored.raw, restored.state, isCurrent, { legacyReview: restored.legacyProgressReviews[0] });
   assert.equal(JSON.parse(confirmed.raw).version, 4);
+  await assertPortableShare(active, 4);
   await assert.rejects(old.save(restored.raw, restored.state, isCurrent));
   assert.ok((await fixture.open(openV2).refresh()).error);
   await assert.rejects(fixture.open(openV2).save(confirmed.raw, restored.state, isCurrent));
@@ -301,6 +311,7 @@ test('v5 import claim closes the pinned v3/v4 readers and their pre-existing wri
   const portable = await exportBackup(active);
   const [track] = JSON.parse(carried.raw).tracks;
   assert.equal(JSON.parse(carried.raw).version, 5);
+  await assertPortableShare(active, 5);
   for (const stale of staleWriters) await assert.rejects(stale.save(ordinary.raw, ordinary.state, isCurrent));
   for (const openPrevious of previousReaders) {
     const reopened = fixture.open(openPrevious);
@@ -313,4 +324,312 @@ test('v5 import claim closes the pinned v3/v4 readers and their pre-existing wri
   await assert.rejects(active.prepareRestore(encode(before)), /以前の保存形式/);
   assert.equal(JSON.parse(fixture.values.get(A)).tracks[0].id, track.id);
   assert.deepEqual(fixture.writes, [A, A]);
+});
+
+test('backup share keeps all original export bytes and fences stale generations', async t => {
+  const fixture = storeFixture();
+  const p = JSON.stringify(initialState(), null, 2);
+  fixture.values.set(P, p);
+  fixture.values.set(R, '');
+  const port = fixture.open();
+  const migrated = await restore(port, JSON.stringify(await createPlannerBackup(p, catalog)));
+  // Legacy output includes the export time. Compare both entry points at the same instant.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-28T00:00:00Z') });
+  const originals = [
+    ['authority', port.exportAuthority],
+    ['authority-original', port.authorityOriginal],
+    ['legacy', port.legacyBackup],
+    ['legacy-originals', port.legacyOriginals],
+  ];
+  for (const [kind, download] of originals) {
+    let expected;
+    await download(bytes => { expected = bytes; });
+    const share = await port.prepareBackupShare(kind, null);
+    assert.equal(createHash('sha256').update(share.text).digest('hex'), createHash('sha256').update(expected).digest('hex'));
+    share.assertCurrent();
+    share.complete();
+  }
+  const stale = await port.prepareBackupShare('authority', null);
+  const saved = await port.save(migrated.raw, ingest(migrated.state, data), isCurrent);
+  assert.throws(stale.assertCurrent);
+  assert.throws(stale.complete);
+  assert.equal((await port.refresh()).error, null);
+  const beforeHold = await port.prepareBackupShare('authority', null);
+  port.invalidate();
+  assert.throws(beforeHold.assertCurrent);
+  assert.throws(beforeHold.complete);
+  assert.equal(fixture.values.get(A), saved.raw);
+  assert.deepEqual([fixture.values.get(P), fixture.values.get(R)], [p, '']);
+  assert.deepEqual(fixture.writes, [A, A]);
+});
+
+test('pre-restore share requires completion, the same receipt and an unexpired byte-for-byte match', async t => {
+  const fixture = storeFixture();
+  const port = fixture.open();
+  const saved = await port.save(null, ingest(initialState(), data), isCurrent);
+  const input = encode(await exportBackup(port));
+  const receipt = await port.prepareRestore(input);
+  const unshared = await port.prepareBackupShare('restore-protection', receipt);
+  const proof = encode(receipt.protection);
+  assert.deepEqual(encode(unshared.text), proof);
+  await assert.rejects(port.verifyRestore(receipt, input, proof), /一致しません/);
+  await assert.rejects(port.restore(receipt, isCurrent));
+  port.cancelRestore();
+  assert.throws(unshared.assertCurrent);
+  assert.throws(unshared.complete);
+
+  const next = await port.prepareRestore(input);
+  const shared = await port.prepareBackupShare('restore-protection', next);
+  shared.complete();
+  await assert.rejects(port.verifyRestore(next, input, encode(shared.text + ' ')), /一致しません/);
+  await assert.rejects(port.restore(next, isCurrent));
+  await port.verifyRestore(next, input, encode(shared.text));
+  const clock = t.mock.method(Date, 'now', () => shared.expiresAt);
+  assert.throws(shared.assertCurrent);
+  assert.throws(shared.complete);
+  await assert.rejects(port.restore(next, isCurrent));
+  assert.deepEqual(fixture.writes, [A]);
+  assert.equal(fixture.values.get(A), saved.raw);
+  clock.mock.restore();
+
+  const current = await port.prepareRestore(input);
+  const approved = await port.prepareBackupShare('restore-protection', current);
+  approved.complete();
+  await port.verifyRestore(current, input, encode(approved.text));
+  const result = await port.restore(current, isCurrent);
+  assert.equal(JSON.parse(result.raw).primaryRaw, JSON.parse(saved.raw).primaryRaw);
+  assert.deepEqual(fixture.writes, [A, A]);
+});
+
+test('share waiting for environment retires only its own stale candidate if the new generation still qualifies', async t => {
+  for (const cause of ['own commit only', 'another writer', 'external raw', 'legacy primary', 'legacy recovery', 'separated authority', 'admission', 'environment', 'blocked']) {
+    await t.test(cause, async t => {
+      let admitted = true, environmentOK = true, pause = false, environmentChecks = 0;
+      const started = Promise.withResolvers();
+      const resume = Promise.withResolvers();
+      const fixture = storeFixture({
+        isAdmitted: () => admitted,
+        checkEnvironment: async () => {
+          ++environmentChecks;
+          if (pause) {
+            pause = false;
+            started.resolve();
+            await resume.promise;
+          }
+          if (!environmentOK) throw new Error('Synthetic environment lost');
+        },
+      });
+      const port = fixture.open();
+      const before = await port.save(null, initialState(), isCurrent);
+      const writer = cause === 'another writer' ? fixture.open() : port;
+      pause = true;
+      let shares = 0;
+      const preparing = port.prepareBackupShare('authority', null).then(() => { ++shares; });
+      await started.promise;
+      const enteredEnvironment = environmentChecks;
+      const saved = await writer.save(before.raw, ingest(before.state, data), isCurrent);
+      assert.notEqual(saved.generation, before.generation);
+      assert.deepEqual(fixture.writes, [A, A]);
+
+      switch (cause) {
+        case 'external raw': fixture.values.set(A, before.raw); break;
+        case 'legacy primary': fixture.values.set(P, 'external primary'); break;
+        case 'legacy recovery': fixture.values.set(R, 'external recovery'); break;
+        case 'separated authority': fixture.values.set(separatedAuthority, 'external authority'); break;
+        case 'admission': admitted = false; break;
+        case 'environment': environmentOK = false; break;
+        case 'blocked': port.invalidate(); break;
+      }
+      const expected = [...fixture.values];
+      resume.resolve();
+      await assert.rejects(preparing);
+      assert.equal(environmentChecks, enteredEnvironment + 1);
+      assert.equal(shares, 0);
+      assert.deepEqual([...fixture.values], expected);
+      assert.deepEqual(fixture.writes, [A, A]);
+
+      const view = port.view();
+      if (cause === 'own commit only') {
+        assert.equal(view.error, null);
+        assert.equal(view.raw, saved.raw);
+        assert.equal(view.generation, saved.generation);
+        const next = await port.save(view.raw, view.state, isCurrent);
+        assert.equal(fixture.values.get(A), next.raw);
+        assert.notEqual(next.generation, saved.generation);
+        assert.deepEqual(fixture.writes, [A, A, A]);
+      } else {
+        assert.ok(view.error);
+        admitted = true;
+        environmentOK = true;
+        await assert.rejects(port.save(view.raw, view.state, isCurrent));
+        assert.deepEqual([...fixture.values], expected);
+        assert.deepEqual(fixture.writes, [A, A]);
+      }
+      t.diagnostic(JSON.stringify({ generation: view.generation, rawSha256: createHash('sha256').update(view.raw).digest('hex'),
+        shares, shareWrites: 0, hold: view.error !== null, nextSaveWrites: fixture.writes.length - 2 }));
+    });
+  }
+});
+
+test('share losing its snapshot during digest rechecks the environment before rejecting', async t => {
+  for (const cause of ['own commit only', 'external raw', 'environment']) {
+    await t.test(cause, async t => {
+      let environmentOK = true, environmentChecks = 0;
+      const fixture = storeFixture({ checkEnvironment: async () => {
+        ++environmentChecks;
+        if (!environmentOK) throw new Error('Synthetic environment lost during digest');
+      } });
+      const port = fixture.open();
+      const before = await port.save(null, initialState(), isCurrent);
+      const digestStarted = Promise.withResolvers();
+      const resume = Promise.withResolvers();
+      const digest = crypto.subtle.digest.bind(crypto.subtle);
+      t.mock.method(crypto.subtle, 'digest', async (...args) => {
+        digestStarted.resolve();
+        await resume.promise;
+        return digest(...args);
+      }, { times: 1 });
+      let shares = 0;
+      const preparing = port.prepareBackupShare('authority', null).then(() => { ++shares; });
+      await digestStarted.promise;
+      const saved = await port.save(before.raw, ingest(before.state, data), isCurrent);
+      const checksAfterSave = environmentChecks;
+      if (cause === 'external raw') fixture.values.set(A, before.raw);
+      if (cause === 'environment') environmentOK = false;
+      const raw = fixture.values.get(A);
+      resume.resolve();
+      await assert.rejects(preparing);
+      assert.equal(environmentChecks, checksAfterSave + 1);
+      assert.equal(shares, 0);
+      assert.equal(fixture.values.get(A), raw);
+      assert.equal(port.view().generation, saved.generation);
+      assert.equal(port.view().raw, saved.raw);
+      assert.deepEqual(fixture.writes, [A, A]);
+      const hold = cause !== 'own commit only';
+      assert.equal(port.view().error !== null, hold);
+      if (hold) {
+        await assert.rejects(port.save(saved.raw, saved.state, isCurrent));
+        assert.deepEqual(fixture.writes, [A, A]);
+      } else {
+        const next = await port.save(saved.raw, saved.state, isCurrent);
+        assert.notEqual(next.generation, saved.generation);
+        assert.deepEqual(fixture.writes, [A, A, A]);
+      }
+      t.diagnostic(JSON.stringify({ generation: saved.generation, rawSha256: createHash('sha256').update(raw).digest('hex'),
+        shares, shareWrites: 0, hold, nextSaveWrites: fixture.writes.length - 2 }));
+    });
+  }
+});
+
+test('every backup share checks the environment again before returning a candidate', async t => {
+  for (const kind of ['authority', 'authority-original', 'legacy', 'legacy-originals', 'restore-protection']) {
+    await t.test(kind, async t => {
+      let checks = 0, failAt = Infinity;
+      const fixture = storeFixture({ checkEnvironment: async () => {
+        if (++checks === failAt) throw new Error('Synthetic terminal inventory unavailable');
+      } });
+      const p = JSON.stringify(initialState());
+      fixture.values.set(P, p);
+      fixture.values.set(R, '');
+      const port = fixture.open();
+      const saved = await restore(port, JSON.stringify(await createPlannerBackup(p, catalog)));
+      const input = encode(await exportBackup(port));
+      const receipt = kind === 'restore-protection' ? await port.prepareRestore(input) : null;
+
+      const preflight = checks;
+      const valid = await port.prepareBackupShare(kind, receipt);
+      assert.equal(checks, preflight + 2);
+      assert.doesNotThrow(valid.assertCurrent);
+      assert.doesNotThrow(() => JSON.parse(valid.text));
+      if (receipt) assert.equal(valid.text, receipt.protection);
+      assert.equal(port.view().error, null);
+
+      const snapshot = [...fixture.values];
+      failAt = checks + 2;
+      let handoffs = 0;
+      await assert.rejects(port.prepareBackupShare(kind, receipt).then(() => { ++handoffs; }),
+        /Synthetic terminal inventory unavailable/);
+      assert.equal(checks, failAt);
+      assert.equal(handoffs, 0);
+      assert.throws(valid.assertCurrent);
+      assert.ok(port.view().error);
+      assert.equal(port.view().generation, saved.generation);
+      assert.equal(port.view().raw, saved.raw);
+      await assert.rejects(port.save(saved.raw, saved.state, isCurrent));
+      assert.deepEqual([...fixture.values], snapshot);
+      assert.deepEqual(fixture.writes, [A]);
+      t.diagnostic(JSON.stringify({ kind, generation: saved.generation,
+        rawSha256: createHash('sha256').update(saved.raw).digest('hex'),
+        normalChecks: 2, handoffs, prepareWrites: 0, hold: true, nextSaveWrites: 0 }));
+    });
+  }
+});
+
+test('terminal environment await rechecks live authority and receipt before handing off any file', async t => {
+  const causes = ['own save', 'other writer', 'own save with environment failure', 'external primary',
+    'external recovery', 'separated authority', 'admission', 'blocked', 'cancelled receipt', 'expired receipt'];
+  for (const cause of causes) {
+    await t.test(cause, { timeout: 4000 }, async t => {
+      const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+      let checks = 0, pauseAt = Infinity, admitted = true, environmentOK = true;
+      const fixture = storeFixture({
+        isAdmitted: () => admitted,
+        checkEnvironment: async () => {
+          if (++checks === pauseAt) { entered.resolve(); await resume.promise; }
+          if (!environmentOK) throw new Error('Synthetic inventory lost while awaiting terminal check');
+        },
+      });
+      const port = fixture.open();
+      const saved = await port.save(null, initialState(), isCurrent);
+      const protection = cause.endsWith('receipt');
+      const receipt = protection ? await port.prepareRestore(encode(await exportBackup(port))) : null;
+      pauseAt = checks + 2;
+      let handoffs = 0;
+      const preparing = port.prepareBackupShare(protection ? 'restore-protection' : 'authority', receipt)
+        .then(() => { ++handoffs; });
+      const rejected = assert.rejects(preparing);
+      await entered.promise;
+      let expected = saved, clock;
+      try {
+        if (cause.startsWith('own save')) expected = await port.save(saved.raw, ingest(saved.state, data), isCurrent);
+        if (cause === 'other writer') {
+          await fixture.open().save(saved.raw, ingest(saved.state, data), isCurrent);
+        }
+        if (cause === 'own save with environment failure') environmentOK = false;
+        if (cause === 'external primary') fixture.values.set(P, 'external primary');
+        if (cause === 'external recovery') fixture.values.set(R, 'external recovery');
+        if (cause === 'separated authority') fixture.values.set(separatedAuthority, 'external authority');
+        if (cause === 'admission') admitted = false;
+        if (cause === 'blocked') port.invalidate();
+        if (cause === 'cancelled receipt') port.cancelRestore();
+        if (cause === 'expired receipt') clock = t.mock.method(Date, 'now', () => Number.MAX_SAFE_INTEGER);
+      } finally { resume.resolve(); }
+
+      const snapshot = [...fixture.values], writes = [...fixture.writes];
+      await rejected;
+      clock?.mock.restore();
+      const view = port.view();
+      const hold = cause !== 'own save' && !protection;
+      assert.equal(handoffs, 0);
+      assert.equal(view.error !== null, hold);
+      assert.equal(view.raw, expected.raw);
+      assert.equal(view.generation, expected.generation);
+      assert.deepEqual([...fixture.values], snapshot);
+      assert.deepEqual(fixture.writes, writes);
+      admitted = true;
+      environmentOK = true;
+      if (hold) {
+        await assert.rejects(port.save(view.raw, view.state, isCurrent));
+        assert.deepEqual(fixture.writes, writes);
+      } else {
+        const next = await port.save(view.raw, view.state, isCurrent);
+        assert.notEqual(next.generation, view.generation);
+        assert.equal(fixture.values.get(A), next.raw);
+        assert.deepEqual(fixture.writes, [...writes, A]);
+      }
+      t.diagnostic(JSON.stringify({ cause, generation: view.generation,
+        rawSha256: createHash('sha256').update(view.raw).digest('hex'),
+        hold, handoffs, prepareWrites: 0, nextSaveWrites: fixture.writes.length - writes.length }));
+    });
+  }
 });

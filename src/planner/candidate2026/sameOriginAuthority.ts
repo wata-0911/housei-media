@@ -68,7 +68,7 @@ export type AuthorityView = {
   generation?: string;
   error: string | null;
 };
-type RestoreReceipt = Readonly<{ protection: string; current: { planned: number; official: number; tracks: number };
+type RestoreReceipt = Readonly<{ protection: string; expiresAt: number; current: { planned: number; official: number; tracks: number };
   incoming: { planned: number; official: number; tracks: number };
   changed: readonly string[] }>;
 type Options = {
@@ -361,6 +361,8 @@ export async function checkSameOriginEnvironment(isExpectedWindow = () => window
   }
 }
 
+export type BackupShareKind = 'authority' | 'authority-original' | 'legacy' | 'legacy-originals' | 'restore-protection';
+
 export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, checkEnvironment }: Options) {
   const capture = (): Capture => ({ p: store.getItem(STORAGE_KEY), r: store.getItem(BACKUP_KEY), a: store.getItem(SAME_ORIGIN_AUTHORITY) });
   let blocked = false;
@@ -585,11 +587,12 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
     if (canonicalBackupJson(present) !== canonicalBackupJson(state)) changed.push('一次Plannerの内容');
     if ((previous?.primaryRaw ?? expected.p) !== content.primaryRaw) changed.push('一次Plannerの保存原文');
     if (canonicalBackupJson(previous?.tracks ?? []) !== canonicalBackupJson(content.tracks)) changed.push('本人履修回と進捗');
-    const token = Object.freeze({ protection: JSON.stringify({ format: PROTECTION_FORMAT, ...expected, inputSha256: await backupRawDigest(text) }),
-      current: counts(present, previous?.tracks.length ?? 0), incoming: counts(state, content.tracks.length), changed: Object.freeze(changed) });
+    const preview = { protection: JSON.stringify({ format: PROTECTION_FORMAT, ...expected, inputSha256: await backupRawDigest(text) }),
+      current: counts(present, previous?.tracks.length ?? 0), incoming: counts(state, content.tracks.length), changed: Object.freeze(changed) };
     admit(expected);
     if (intent !== previewSequence) throw new Error(holdMessage);
-    receipt = { token, expected, bytes: source, content, until: Date.now() + RECEIPT_MS, issued: false, verified: false };
+    const token = Object.freeze({ ...preview, expiresAt: Date.now() + RECEIPT_MS });
+    receipt = { token, expected, bytes: source, content, until: token.expiresAt, issued: false, verified: false };
     return token;
   }
   let previewSequence = 0;
@@ -653,7 +656,60 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
     deliver(JSON.stringify({ format: PORTABLE_FORMAT[version], envelope: before.a, sha256 }));
   }
 
-  return { view, refresh, save, prepareRestore, protectionFile, verifyRestore,
+  async function prepareBackupShare(kind: BackupShareKind, token: RestoreReceipt | null) {
+    const snapshot = current;
+    const item = kind === 'restore-protection' && token ? requireReceipt(token) : null;
+    if (kind === 'restore-protection' && !item) throw new Error(holdMessage);
+
+    const assertCurrent = () => {
+      // Check the live authority before treating the older share as stale.
+      try { admit(); }
+      catch (error) { invalidate(); throw error; }
+      if (snapshot !== current
+        || (item && (!same(item.expected, snapshot) || requireReceipt(item.token) !== item))) throw new Error(holdMessage);
+    };
+    const confirmShareEnvironment = async () => {
+      try {
+        await checkEnvironment();
+        admit();
+        environmentConfirmed = true;
+      } catch (error) {
+        invalidate();
+        throw error;
+      }
+    };
+
+    assertCurrent();
+    await confirmShareEnvironment();
+    assertCurrent();
+    let text = '';
+    const collect = (raw: string) => { text = raw; };
+    try {
+      switch (kind) {
+        case 'authority': await exportAuthority(collect); break;
+        case 'authority-original': authorityOriginal(collect); break;
+        case 'legacy': await legacyBackup(collect); break;
+        case 'legacy-originals': legacyOriginals(collect); break;
+        case 'restore-protection': if (item) collect(item.token.protection); break;
+      }
+    } finally {
+      // Inventory can change while generating bytes without changing the saved generation.
+      await confirmShareEnvironment();
+      assertCurrent();
+    }
+    return {
+      text,
+      expiresAt: item?.until,
+      assertCurrent,
+      complete: () => {
+        assertCurrent();
+        // Restore still requires both files to be selected again and matched byte for byte.
+        if (item) item.issued = true;
+      },
+    };
+  }
+
+  return { view, refresh, save, prepareRestore, protectionFile, verifyRestore, prepareBackupShare,
     restore, cancelRestore: () => { ++previewSequence; cancelRestore(); }, invalidate, legacyOriginals, legacyBackup, authorityOriginal, exportAuthority };
 }
 

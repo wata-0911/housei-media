@@ -29,7 +29,7 @@ import GradeImportPanel from '../components/planner/gradeImport/GradeImportPanel
 import ImportedAchievements from '../components/planner/gradeImport/ImportedAchievements';
 import AnnualCreditLimitNotice from '../components/planner/planning/AnnualCreditLimitNotice';
 import { applyImport, importedEarnedCreditsTotal, type ImportedCourseAchievement, type ImportedStudyRecord, type ImportPreviewUnit } from '../planner/gradeImport/gradeImportApply';
-import { deriveImportedAchievements, managedImportedMedia, mediaProgressAccess, unresolvedMediaReviewDetails } from '../planner/gradeImport/importedAchievementCalculations';
+import { deriveImportedAchievements, managedImportedMedia, mediaProgressAccess, commonMediaInProgressReferences, unresolvedMediaReviewDetails } from '../planner/gradeImport/importedAchievementCalculations';
 import { canConfirmMedia, importedCoursesAfterPatch, mediaConfirmationPatch, type MediaConfirmation } from '../planner/gradeImport/mediaConfirmation';
 import { officialMediaAchievements } from '../planner/gradeImport/officialMediaAchievements';
 import { isMediaSchooling } from '../planner/progress/mediaSchooling';
@@ -162,7 +162,6 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
   const classify = createCreditClassifier(catalog, state.selectedScopeId);
   const thesisProgress = thesisProgressForScope(state, catalog, state.selectedScopeId);
   const thesisGuidance = guidanceForScope(state, state.selectedScopeId);
-  const graduationProgress = calculateGraduationProgress(state.items, catalog, state.selectedScopeId, state.publicCourses, thesisProgress.selection, state.importedStudyRecords, state.importedCourseAchievements, state.graduationProfile, thesisProgress, state.correspondenceProgress);
   const importedDerived = deriveImportedAchievements(state.importedStudyRecords, offeringsById, state.items, state.importedCourseAchievements, catalog, state.selectedScopeId);
   const officialMedia = officialMediaAchievements(state.importedCourseAchievements, state.importedStudyRecords, catalog);
   const officialMediaIds = new Set(officialMedia.map(row => row.sourceCourseId));
@@ -197,6 +196,11 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
       if (!mediaAccess.owners.has(offeringId)) mediaAccess.heldOfferingIds.add(offeringId);
     }
   }
+  const commonMedia = commonMediaInProgressReferences(state, catalog, managedMedia.media, independentRows,
+    mediaAccess.heldOfferingIds, new Set(independent?.heldIndependentRecordIds));
+  const graduationProgress = calculateGraduationProgress(state.items, catalog, state.selectedScopeId, state.publicCourses,
+    thesisProgress.selection, state.importedStudyRecords, state.importedCourseAchievements, state.graduationProfile,
+    thesisProgress, state.correspondenceProgress, [], commonMedia);
   const curriculumCourseView = deriveCurriculumCourseView(displayState, catalog);
   // A grade-table total does not identify the learner's active Media attempt.
   const partialEarnedMediaSourceIds = new Set(state.importedCourseAchievements
