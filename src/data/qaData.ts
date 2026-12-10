@@ -38,7 +38,7 @@ export const qaData: QAItem[] = [
     id: 'job-interview-preparation',
     category: "就職活動",
     question: "面接対策はどうする？",
-    answer: "2年生3月からメガベンチャーのサマーインターン選考に応募しまくってグループディスカッションと面接は慣らしました。"
+    answer: "運営メンバーの一人は、2年生の3月からメガベンチャーのサマーインターン選考に積極的に応募し、グループディスカッションや面接に慣れていきました。"
   },
   {
     id: 'max-credits-total',
@@ -80,7 +80,7 @@ export const qaData: QAItem[] = [
     id: 'past-exam-papers',
     category: "試験",
     question: "過去問集はどこで入手できますか？",
-    answer: "いわゆる過去問集としての配布はありません。受験した際の試験問題冊子を持ち帰ることは可能です。"
+    answer: "いわゆる過去問集としての配布はありません。受験した際の試験問題冊子は、簿記を除いて持ち帰ることができます。"
   },
   {
     id: 'cross-department-credits',
@@ -297,12 +297,6 @@ export const qaData: QAItem[] = [
     category: "キャンパス生活",
     question: "ライブラリーカードの発行方法と必要性を教えてください。",
     answer: "オンライン図書サービスや図書館利用に必須です。市ヶ谷キャンパスの図書館窓口または郵送で発行申請できます。"
-  },
-  {
-    id: 'first-exam-venue-overview',
-    category: "試験",
-    question: "初めての単位修得試験の会場の様子はどうですか？",
-    answer: "市ヶ谷キャンパス富士見ゲート等で実施され、席は自由席であることが多いです。試験前には説明があり、終了後に問題用紙は回収されます。"
   },
   {
     id: 'transfer-to-full-time',
