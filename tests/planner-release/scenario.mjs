@@ -283,21 +283,35 @@ async function commit(frame, previous, trigger) {
   assert.notEqual(JSON.parse(current.raw[0]).generation, previous.raw[0] && JSON.parse(previous.raw[0]).generation);
   return current;
 }
-async function download(page, trigger) {
+async function download(page, trigger, filename) {
   const downloaded = page.waitForEvent('download');
   await trigger();
   const file = await downloaded;
+  if (filename) assert.equal(file.suggestedFilename(), filename);
+  assert.equal(await file.failure(), null);
   return readFile(await file.path());
 }
+async function downloadBackup(page, frame) {
+  const save = panel(frame).locator('details').filter({
+    has: frame.getByText('バックアップを保存', { exact: true }),
+  });
+  if (!await save.evaluate(node => node.open)) await save.locator(':scope > summary').click();
+  return download(page, () => action(frame, '通常バックアップをダウンロード').click(),
+    'hosei-planner-2026-backup.json');
+}
 async function prepare(page, frame, backup) {
-  await select(frame, '移行・復元する通常バックアップを選択', 'portable.json', backup);
-  const proof = await download(page, () => action(frame, '対象原文の保護ファイルを保存').click());
-  await select(frame, '同じ入力ファイルを再選択', 'portable.json', backup);
+  await action(frame, 'バックアップから復元').click();
+  await select(frame, '復元に使う通常バックアップ', 'portable.json', backup);
+  await action(frame, '保護ファイルの保存へ進む').click();
+  const proof = await download(page, () => action(frame, '保護ファイルをダウンロード').click(),
+    'hosei-planner-before-restore.json');
+  await action(frame, '端末に保存したファイルの照合へ進む').click();
+  await select(frame, '復元元：同じ通常バックアップを再選択', 'portable.json', backup);
   return proof;
 }
 async function verify(frame, proof) {
-  await select(frame, '保存した保護ファイルを再選択', 'proof.json', proof);
-  await action(frame, '全バイトを照合').click();
+  await select(frame, '保護用：保存した保護ファイルを再選択', 'proof.json', proof);
+  await action(frame, '2つのファイルを照合する').click();
 }
 const course = '日本文芸研究特講・現代［戦後文学から日本を考える］(前期メディア)';
 const matchedOffering = '04ff86ca-33da-4030-ae9e-6090938ddf7b';
@@ -593,7 +607,7 @@ async function runAd() {
   await input.fill('60073');
   const prev = await readRaw(frame);
   const planned = await commit(frame, prev, () => frame.getByRole('button', { name: /（60073）を履修計画に追加/ }).click());
-  const backup = await download(page, () => action(frame, '新版の通常バックアップ').click());
+  const backup = await downloadBackup(page, frame);
   const proof = await prepare(page, frame, backup);
   await verify(frame, proof);
   const confirmation = panel(frame).getByRole('checkbox');
@@ -684,7 +698,7 @@ async function runOrdinaryDevCarryForward() {
   await card().getByText('動画 2/14', { exact: true }).waitFor();
   assert.deepEqual((await readRaw(frame)).raw, edited.raw);
   await frame.getByRole('tab', { name: '年間履修計画', exact: true }).click();
-  const portable = await download(page, () => action(frame, '新版の通常バックアップ').click());
+  const portable = await downloadBackup(page, frame);
   assert.equal(JSON.parse(portable).format, 'hosei-planner:2026:portable:v4');
 
   const destination = await open(await context());
@@ -709,6 +723,20 @@ async function runOrdinaryDevCarryForward() {
     offering: searchOffering, total: 14, primaryRawPreserved: true, parentAndLegacyPreserved: true,
     v4TracksAndUuidRoundTrip: true, cancelledWrites: 0, alteredProofWrites: 0,
   });
+  const recovery = panel(restoredFrame).getByText('復旧用のファイルを保存', { exact: true });
+  assert.equal(await panel(restoredFrame).getByText('詳細・旧版データ', { exact: true }).count(), 0);
+  assert.equal(await recovery.count(), 0);
+  await action(restoredFrame, 'バックアップから復元').click();
+  await recovery.click();
+  await action(restoredFrame, '旧版の通常バックアップ').waitFor();
+  const savedOriginal = await download(destination, () => action(restoredFrame, '新版の保存原文（保護用）').click(),
+    'hosei-planner-2026-original.json');
+  assert.equal(savedOriginal.toString(), roundtrip.raw[0]);
+  await action(restoredFrame, '復元をキャンセル').click();
+  assert.equal(await recovery.count(), 0);
+  assert.deepEqual((await readRaw(restoredFrame)).raw, roundtrip.raw);
+  assert.deepEqual((await readRaw(restoredFrame)).writes, roundtrip.writes);
+  log('recovery disclosure', { shownOnlyDuringRestore: true, downloadedOriginalMatches: true, writes: 0 });
   await destination.context().close();
   await ctx.close();
 }
@@ -781,7 +809,7 @@ async function runImportedDevCarryForward() {
   assert.deepEqual((await readRaw(frame)).raw, edited.raw);
   assert.equal(await frame.locator('[data-media-held-offering-id="' + matchedOffering + '"]').count(), 0);
   await annual().click();
-  const backup = await download(page, () => action(frame, '新版の通常バックアップ').click());
+  const backup = await downloadBackup(page, frame);
   assert.equal(JSON.parse(backup).format, 'hosei-planner:2026:portable:v5');
 
   const destination = await open(await context());
@@ -970,7 +998,7 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   const csv = await download(page, () => frame.getByRole('button', { name: 'CSVで保存', exact: true }).click());
   assert.ok(csv.toString().includes('科目名'));
   assert.ok(csv.toString().includes('60073') || csv.toString().includes('メディア'));
-  const beforeMedia = await download(page, () => action(frame, '新版の通常バックアップ').click());
+  const beforeMedia = await downloadBackup(page, frame);
   assert.equal(JSON.parse(beforeMedia).format, 'hosei-planner:2026:portable:v3');
   // The same pre-track content is valid v2. Give it to a fresh protected restore
   // to test legacy UI separately from the new-user path.
@@ -1084,7 +1112,7 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   assert.deepEqual(await readRaw(page), { raw: [null, 'synthetic parent primary', 'synthetic parent recovery'], reads: [], writes: [] });
   log('both entry points and re-import', { oldTrackIdPreserved: true, sourceRecordIdPreserved: true, explicitNullPreserved: true, explicitWaitingPreserved: true,
     parentData: await readRaw(page), allProgressWritesChildA: true });
-  const backup = await download(page, () => action(frame, '新版の通常バックアップ').click());
+  const backup = await downloadBackup(page, frame);
   assert.equal(JSON.parse(backup).format, 'hosei-planner:2026:portable:v3');
   for (const [bytes, version] of [[oldBackup, 2], [backup, 3]]) {
     const freshPage = await open(await context());
@@ -1158,7 +1186,7 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   log('edge focus and footer', { shortcuts: 4, parentScroll: 0, footerVisibleOnlyAtEnd: true });
   await annual.click();
   const current = await readRaw(frame);
-  const newBackup = await download(page, () => action(frame, '新版の通常バックアップ').click());
+  const newBackup = await downloadBackup(page, frame);
   const peer = await open(page.context());
   const peerFrame = await workspace(peer);
   const proof = await prepare(page, frame, newBackup);

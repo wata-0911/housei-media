@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "catalog:check": "node --import tsx scripts/generate-curriculum-catalog.mts --check",
     "check:grade-import": "node scripts/build-grade-import.mjs --check",
-    "test:planner:integration": "node --import tsx --test tests/stage63-same-origin-authority.test.mjs tests/grade-import-privacy.test.mjs tests/planner-png-local.test.mjs tests/planner-release-persistence.test.mjs",
+    "test:planner:integration": "node --import tsx --test tests/stage63-same-origin-authority.test.mjs tests/grade-import-privacy.test.mjs tests/planner-png-local.test.mjs tests/planner-release-persistence.test.mjs tests/graduation-projection.test.mjs tests/english-s-zero.test.mjs tests/english-s-evidence-contract.test.mjs tests/english-s-media-evidence.test.mjs tests/english-s-opening-period.test.mjs",
     "test:planner": "npm run test:planner:integration",
     "test:planner:browser": "bash tests/planner-release/run.sh",
     "build:planner:release": "bash scripts/planner-release/build.sh"
