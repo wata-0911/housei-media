@@ -480,6 +480,7 @@ function groupedCards(
   sources: CalculationItems, offerings: Map<string, Offering>, eligibleMappings: (offering: Offering) => Mapping[],
   impact: UnresolvedEarnedImpact,
   official: CourseAllocationInput[],
+  catalog: PlannerCatalog, commonMedia: ReadonlyMap<string, number>,
 ): ProgressCard[] {
   const items = sources.ordinary, schoolingItems = new Set(sources.schooling);
   type Totals = { earned: number; inProgress: number; planned: number; schooling: number };
@@ -493,6 +494,8 @@ function groupedCards(
   type CommonEntry = { mapping: Mapping; totals: Totals; canonicalName?: string };
   const commonEntries = new Map<string, CommonEntry>();
   const physicalEarned = new Set<string>();
+  const physicalInProgress = new Map<string, number>();
+  const generalExistingCourses = new Set<string>();
   const languages = new Map(['英語', '独語', '仏語'].map(language => [language, empty()]));
   for (const item of items) {
     const offering = offerings.get(item.offeringId);
@@ -508,6 +511,9 @@ function groupedCards(
     };
     const commonMappings = mappings.filter(mapping => mapping.category === '一般教育' && mapping.curriculumCredits !== null);
     if (commonMappings.length) {
+      if (offering.curriculumCourseId && (item.status === 'in_progress' || item.status === 'earned')) {
+        generalExistingCourses.add(offering.curriculumCourseId);
+      }
       // 学習のしおり p.45: 基礎特講 is countable only twice / four credits.
       // Keep its excess out of the common-education total while still reporting it.
       if (isBasicLecture(offering)) {
@@ -527,8 +533,12 @@ function groupedCards(
     }
     if (mappings.some(mapping => mapping.category === '保健体育')
       && (offering.name.startsWith('健康・スポーツ科学概論') || offering.name.startsWith('スポーツ総合演習'))) {
-      add(physical);
-      if (item.status === 'earned' && offering.credits >= 2) physicalEarned.add(offering.name.startsWith('健康・スポーツ科学概論') ? '概論' : '演習');
+      const id = offering.curriculumCourseId ?? offering.id;
+      if (item.status === 'in_progress') physicalInProgress.set(id, Math.max(physicalInProgress.get(id) ?? 0, offering.credits));
+      else {
+        add(physical);
+        if (item.status === 'earned' && offering.credits >= 2) physicalEarned.add(id);
+      }
     }
     for (const [language, totals] of languages) {
       if (mappings.some(mapping => mapping.category === '外国語' && mapping.field === language)) add(totals);
@@ -537,6 +547,7 @@ function groupedCards(
   // Course facts join the allocation totals directly, never the annual attempt loop.
   for (const a of official) {
     const { mapping, fact } = a;
+    if (mapping.category === '一般教育' && a.completedCredits > 0 && fact.curriculumCourseId) generalExistingCourses.add(fact.curriculumCourseId);
     if (mapping.category === '一般教育') commonEntries.set(`official:${fact.curriculumCourseId}`, {
       mapping, canonicalName: fact.canonicalName!, totals: { ...empty(), earned: a.completedCredits, schooling: a.schoolingCredits ?? 0 },
     });
@@ -549,6 +560,20 @@ function groupedCards(
       if (a.completedCredits >= 2) physicalEarned.add(fact.curriculumCourseId!);
     }
   }
+  const commonMappingsById = new Map(catalog.mappings.map(mapping => [mapping.mappingId, mapping]));
+  for (const course of catalog.curriculum?.courses ?? []) {
+    const credits = commonMedia.get(course.id);
+    const mapping = commonMappingsById.get(course.mappingIds[0]);
+    if (credits === undefined || !mapping) continue;
+    if (mapping.category === '保健体育' && !physicalInProgress.has(course.id)) physicalInProgress.set(course.id, credits);
+    if (mapping.category === '一般教育' && !generalExistingCourses.has(course.id)) {
+      general.inProgress += credits;
+      const field = mapping.field && fields.get(mapping.field);
+      if (field) field.inProgress += credits;
+    }
+  }
+  physical.inProgress = [...physicalInProgress].reduce((total, [id, credits]) =>
+    total + (physicalEarned.has(id) ? 0 : credits), 0);
   for (const { mapping, totals } of commonEntries.values()) {
     const completed = totals.earned >= mapping.curriculumCredits! ? mapping.curriculumCredits! : 0;
     general.earned += completed;
@@ -1577,7 +1602,7 @@ function literaturePartialExceptionCard(items: PlannerItem[], catalog: PlannerCa
 }
 
 /** Individual rules and grouped cards never compose into a graduation decision. */
-export function calculateGraduationProgress(items: PlannerItem[], catalog: PlannerCatalog, scopeId: string | null, publicCourses: PublicCourse[] = [], thesisSelection: ThesisSelection = 'undecided', importedStudyRecords: ImportedStudyRecord[] = [], importedCourseAchievements: ImportedCourseAchievement[] = [], profile: GraduationProfile = { admissionYear: null, currentStudyYear: null, admissionType: 'unknown', recognizedCredits: { totalCredits: null, schoolingEquivalentCredits: null, openUniversityCredits: null, general: { humanities: { mode: 'unknown', credits: null }, social: { mode: 'unknown', credits: null }, natural: { mode: 'unknown', credits: null } }, foreignLanguage: { mode: 'unknown', credits: null, language: 'unknown', schoolingEquivalentCredits: null }, physicalEducation: { mode: 'unknown', credits: null }, professionalCourses: [] }, curriculumApplicability: 'unknown' }, thesisProgress: ThesisProgress | null = null, correspondenceProgress: Record<string, CorrespondenceCourseProgress> = {}, recordedAllocations: readonly CourseAllocationInput[] = []): GraduationProgress {
+export function calculateGraduationProgress(items: PlannerItem[], catalog: PlannerCatalog, scopeId: string | null, publicCourses: PublicCourse[] = [], thesisSelection: ThesisSelection = 'undecided', importedStudyRecords: ImportedStudyRecord[] = [], importedCourseAchievements: ImportedCourseAchievement[] = [], profile: GraduationProfile = { admissionYear: null, currentStudyYear: null, admissionType: 'unknown', recognizedCredits: { totalCredits: null, schoolingEquivalentCredits: null, openUniversityCredits: null, general: { humanities: { mode: 'unknown', credits: null }, social: { mode: 'unknown', credits: null }, natural: { mode: 'unknown', credits: null } }, foreignLanguage: { mode: 'unknown', credits: null, language: 'unknown', schoolingEquivalentCredits: null }, physicalEducation: { mode: 'unknown', credits: null }, professionalCourses: [] }, curriculumApplicability: 'unknown' }, thesisProgress: ThesisProgress | null = null, correspondenceProgress: Record<string, CorrespondenceCourseProgress> = {}, recordedAllocations: readonly CourseAllocationInput[] = [], commonMedia: ReadonlyMap<string, number> = new Map()): GraduationProgress {
   profile = { ...profile, recognizedCredits: effectiveRecognitionForAdmission(profile) };
   if (catalog.metadata.graduationCheckComplete !== false) throw new Error('Incomplete graduation-check metadata is required.');
   if (scopeId === null || !catalog.programs.some(program => !program.isCommon && program.scopeId === scopeId)) {
@@ -1729,7 +1754,7 @@ export function calculateGraduationProgress(items: PlannerItem[], catalog: Plann
     }
   }
   const cards = applyRecognition([
-    ...groupedCards(completedItems, offerings, eligibleMappings, impact, allocations),
+    ...groupedCards(completedItems, offerings, eligibleMappings, impact, allocations, catalog, commonMedia),
     ...professional,
     ...thesisCards,
     ...publicCourse.cards,

@@ -80,7 +80,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "feature/planner-2026-stage29-20261118": false
+      "feature/planner-2026-stage29-20261118": false,
+      "feature/planner-2026-a-release-20261210": false
     }
   }
 }

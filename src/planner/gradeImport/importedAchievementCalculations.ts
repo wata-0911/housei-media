@@ -1,5 +1,5 @@
 import { exactImportedCurriculumId, plannerItemsWithoutOfficialEarned } from '../graduation/officialCourseCredits';
-import type { ImportedCourseAchievement, ImportedStudyRecord } from './gradeImportApply';
+import { isNativeComponentSnapshot, type ImportedCourseAchievement, type ImportedStudyRecord } from './gradeImportApply';
 import { isMediaSchooling } from '../progress/mediaSchooling';
 import { categoryFromImportRaw, type CreditCategory } from '../planning/annualPlan';
 import { resolveSafeImportedCourseId } from './importedAchievementIdentity';
@@ -138,6 +138,74 @@ export function independentImportedMedia(state: PlannerState, offerings: Map<str
     if (meta?.lifecycleStatus !== 'in_progress') return [];
     return hasImportedMediaEvidence(record, row, offerings) ? [{ row, record, meta }] : [];
   });
+}
+
+/** Reference only: current, uniquely matched common-education media.
+ * Use the opening quantity, which may be smaller than the Course composition.
+ * The result creates neither an enrollment nor an official allocation. */
+export function commonMediaInProgressReferences(
+  state: PlannerState, catalog: PlannerCatalog,
+  managed: readonly ImportedManagedMedia[],
+  independent: ReturnType<typeof independentImportedMedia>,
+  heldOfferings: ReadonlySet<string>, heldRecords: ReadonlySet<string>,
+): ReadonlyMap<string, number> {
+  const result = new Map<string, number>();
+  if (state.graduationProfile.curriculumApplicability !== 'current_2026' || !catalog.curriculum
+    || (managed.length === 0 && independent.length === 0)) return result;
+
+  const rows = state.importedCourseAchievements;
+  const records = state.importedStudyRecords;
+  const courses = new Map(catalog.curriculum.courses.map(course => [course.id, course]));
+  const mappings = new Map(catalog.mappings.map(mapping => [mapping.mappingId, mapping]));
+  const common = new Set(catalog.programs.filter(program => program.isCommon).map(program => program.scopeId));
+  const candidates = new Map<string, string>();
+  for (const entry of managed) {
+    const row = rows.find(r => r.id === entry.sourceCourseId);
+    if (row && entry.meta.lifecycleStatus === 'in_progress'
+      && (entry.meta.plannedYear === null || entry.meta.plannedYear === catalog.academicYear)
+      && row.selectedOfferingId === entry.offering.id
+      && (row.selectionSource === 'manual' || row.offeringMatch === 'exact_unique')) {
+      candidates.set(row.id, entry.offering.id);
+    }
+  }
+  for (const { row, record, meta } of independent) {
+    if (heldRecords.has(record.id) || meta.lifecycleStatus !== 'in_progress'
+      || (meta.plannedYear !== null && meta.plannedYear !== catalog.academicYear)
+      || record.yearSource !== 'source' || record.academicYear !== catalog.academicYear
+      || record.date !== null || record.grade !== null || (record.credits ?? 0) !== 0
+      || records.filter(r => r.sourceCourseId === row.id && r.method === 'schooling').length !== 1
+      || !isNativeComponentSnapshot(record, row)) continue;
+    // The aggregate's automatic candidates may describe the correspondence
+    // Course. Resolve the component's media quantity from its institutional
+    // identity, native method and confirmed source year, without saving a link.
+    const id = exactImportedCurriculumId(row, catalog);
+    const term = record.rawTerm?.normalize('NFKC').replace(/\s/g, '');
+    const options = id ? catalog.offerings.filter(offering => offering.curriculumCourseId === id
+      && offering.resolutionStatus === 'matched' && offering.academicYear === record.academicYear && isMediaSchooling(offering)
+      && (meta.plannedTerm === null || offering.period === meta.plannedTerm)
+      && (term !== '前期メディア' && term !== '後期メディア' || offering.deliveryCategory === term)
+      && (row.selectionSource !== 'manual' || !row.selectedOfferingId || offering.id === row.selectedOfferingId)) : [];
+    if (options.length === 1) candidates.set(row.id, options[0].id);
+  }
+  for (const row of rows) {
+    const offeringId = candidates.get(row.id);
+    if (!offeringId || heldOfferings.has(offeringId) || row.earnedCreditsTotal !== 0 || (row.schoolingCreditsTotal ?? 0) !== 0
+      || (row.recognizedExemption ?? 0) !== 0 || (row.additionalEnrollment ?? 0) !== 0
+      || rows.filter(r => r.id === row.id).length !== 1) continue;
+    const id = exactImportedCurriculumId(row, catalog);
+    const course = id ? courses.get(id) : undefined;
+    const offering = catalog.offerings.find(o => o.id === offeringId);
+    if (!course || course.curriculumCredits === null || course.curriculumCredits !== row.compositionCredits
+      || !offering || offering.curriculumCourseId !== course.id || offering.resolutionStatus !== 'matched'
+      || offering.academicYear !== catalog.academicYear || !isMediaSchooling(offering)
+      || offering.credits === null || offering.credits <= 0 || offering.credits > course.curriculumCredits
+      || rows.some(other => other.id !== row.id && exactImportedCurriculumId(other, catalog) === course.id)
+      || course.mappingIds.length !== 1 || !offering.mappingIds.includes(course.mappingIds[0])) continue;
+    const mapping = mappings.get(course.mappingIds[0]);
+    if (mapping && common.has(mapping.scopeId) && mapping.curriculumCredits === course.curriculumCredits
+      && (mapping.category === '保健体育' || mapping.category === '一般教育')) result.set(course.id, offering.credits);
+  }
+  return result;
 }
 
 /** A source-level offering change cannot identify one of several imported details. */

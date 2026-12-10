@@ -5,7 +5,7 @@ GitHub ActionsのCIはmain宛ての通常pull_requestとmainへのpushで実行�
 | コマンド | 確認内容 |
 | --- | --- |
 | npm ci | lockfileから依存を入れる。Node 22または24 |
-| npm run test:planner | test:planner:integrationからリポジトリ内29件、移設した保存5件、検索由来・成績取込由来の旧dev引継ぎと互換を実行 |
+| npm run test:planner | test:planner:integrationで既存の保存・取込・PNG試験に加え、卒業算入と英語Sの焦点試験5ファイルを実行 |
 | npm run typecheck / npm run lint | 全体の型検査と既定lint |
 | npm run build | カタログと成績取込の生成物を照合し、通常Vite build |
 | npx --no-install playwright-core install --with-deps --no-shell chromium | lockfileに固定したChromiumをUbuntuランナーへ準備 |
@@ -21,7 +21,7 @@ GitHub ActionsのCIはmain宛ての通常pull_requestとmainへのpushで実行�
 
 原本を保護付きで復元した後、履修中の本人計画、同一Offering、確定した年度、旧進捗が一意に揃う場合だけ、メディア画面に確認を表示する。承認するまで旧進捗は閲覧のみ。引継ぎ時は同じWeb Lock内で世代、A・P/R原文、履修回、確認済みの元進捗を再照合し、元の動画・テスト・評価予定を新しい本人進捗UUIDに複製する。
 
-旧原文はAのprimaryRawにそのまま残る。確認済みの引継ぎは同一キーにv4として保存し、以後はそのUUIDの進捗だけを更新する。可搬v4バックアップは受け側のv4対応版で保護付き復元する。v2/v3を開くだけでは更新しない。確認済みv4を以前の保存形式で置換できない。古いタブと旧readerの編集は保存の比較・形式検査で拒否する。切戻しではv4正本と可搬バックアップを保持し、書込みを再開する場合はv4対応版に戻す。
+旧原文はAのprimaryRawにそのまま残る。確認済みの引継ぎは同一キーにv4として保存し、以後はそのUUIDの進捗だけを更新する。可搬v4バックアップは受け側のv4対応版で保護付き復元する。ブラウザ試験は通常バックアップの実ダウンロード、復元元選択、変更の確認、保護ファイルの実ダウンロード、両ファイルの再選択・照合・同意をUIから実行する。旧版の操作は復元画面内の「復旧用のファイルを保存」を展開して確認する。v2/v3を開くだけでは更新しない。確認済みv4を以前の保存形式で置換できない。古いタブと旧readerの編集は保存の比較・形式検査で拒否する。切戻しではv4正本と可搬バックアップを保持し、書込みを再開する場合はv4対応版に戻す。
 
 監査と同一の合成バックアップをテストに収録した。tests/fixtures/planner-release/ordinary-dev.json.gzを展開したSHA256は 55dbb1ff7dc5d0adcb8136ce7572be53d7559e22aa65ce2d867b9b0460848648。ブラウザでは編集ONの4条件で保護復元、明示確認と取消、1/14から2/14への編集・再読込、v4のバックアップ往復、改変された保護ファイルの拒否を検査する。
 
@@ -48,7 +48,7 @@ npm run build:planner:release -- /new/output-directory で、production-off/pare
 
 ## PRブランチの配信抑止と切戻し
 
-git.deploymentEnabled は feature/planner-2026-stage29-20261118 のみfalse。これはGit連携プロジェクトが実効ルートでこの設定を読む場合の抑止。main/devや他ブランチの既定に影響させず、Webhookや別の配信経路の停止までは示さない。push前に全連携プロジェクトの実効ルートと他経路を確認する。 [Vercel Git設定](https://vercel.com/docs/project-configuration/git-configuration)
+git.deploymentEnabled は feature/planner-2026-stage29-20261118 と feature/planner-2026-a-release-20261210 をfalseにする。これはGit連携プロジェクトが実効ルートでこの設定を読む場合の抑止。main/devや他ブランチの既定に影響させず、Webhookや別の配信経路の停止までは示さない。push前に全連携プロジェクトの実効ルートと他経路を確認する。 [Vercel Git設定](https://vercel.com/docs/project-configuration/git-configuration)
 
 切戻しは別承認で行う。親と子の既存配信ID、生成設定と入力SHAを先に控え、先に親の旧入口へ戻す。子の保存originと保存領域は保持する。v3を使った記録は対応版で可搬バックアップを退避し、v2コードにv3の上書きをさせない。SSOや配信切替だけでは既に開いている編集タブの停止を保証しない。
 
