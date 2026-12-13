@@ -6,7 +6,7 @@ import FuturePlanNotice from '../planning/FuturePlanNotice';
 import CommittedInput from '../common/CommittedInput';
 import { planningTermLabel } from '../../../planner/planning/futurePlanning';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { addAssessment, assessmentLabel, completeVideosThroughLesson, mediaPlanItems, mediaProgressSummary, mediaShareViewModel, progressFor, removeAssessment, setTotalLessons, toggleLesson, updateAssessment, type ImportedMediaShareItem } from '../../../planner/progress/mediaSchooling';
+import { addAssessment, assessmentLabel, completeTestsThroughLesson, completeVideosThroughLesson, mediaPlanItems, mediaProgressSummary, mediaShareViewModel, progressFor, removeAssessment, setTotalLessons, toggleLesson, updateAssessment, type ImportedMediaShareItem } from '../../../planner/progress/mediaSchooling';
 import type { MediaAssessment, MediaCourseProgress, Offering, PlannerItem } from '../../../planner/plannerCatalog';
 import MediaProgressShareModal from './MediaProgressShareModal';
 import type { ImportedManagedMedia, ImportedMediaAchievement, ImportedMediaPending } from '../../../planner/gradeImport/importedAchievementCalculations';
@@ -173,10 +173,10 @@ function CourseCard<T extends IndependentProgress>({ item, offering, source, sav
     const assessment: MediaAssessment = { id: crypto.randomUUID(), type: 'midterm', label: '中間試験', scheduledDate: null, completed: false };
     onChange(addAssessment(saved, assessment));
   };
-  const changeVideo = (lesson: number, checked: boolean) => {
+  const changeLesson = (lesson: number, field: 'videoCompleted' | 'testCompleted', checked: boolean) => {
     const next = checked
-      ? completeVideosThroughLesson(saved, lesson)
-      : toggleLesson(saved, lesson, 'videoCompleted');
+      ? field === 'videoCompleted' ? completeVideosThroughLesson(saved, lesson) : completeTestsThroughLesson(saved, lesson)
+      : toggleLesson(saved, lesson, field);
     if (next !== null) onChange(next);
   };
   return <article data-media-offering-id={item?.offeringId} data-media-source-record={source?.recordId} tabIndex={-1} className="border border-gray-200 bg-white p-4 sm:p-6 min-w-0">
@@ -198,13 +198,13 @@ function CourseCard<T extends IndependentProgress>({ item, offering, source, sav
     {saved.totalLessons === null ? <p className="mt-5 text-sm text-gray-600">全回数を設定すると、各回の動画とテストの進捗を記録できます。</p> : <>
       <button type="button" aria-expanded={lessonsExpanded} aria-controls={lessonsId} aria-label={`${name}の各回一覧を${lessonsExpanded ? '折りたたむ' : '表示'}`} onClick={() => setLessonsExpanded(expanded => !expanded)} className="planner-button mt-4 border border-[#002255] px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#002255]">各回一覧を{lessonsExpanded ? '折りたたむ' : '表示'}</button>
       <div id={lessonsId} hidden={!lessonsExpanded}>
-      <p className="mt-5 text-xs text-gray-600">動画にチェックを入れると、その回まで一括で視聴済みになります。外す場合はその回のみ解除されます。</p>
+      <p className="mt-5 text-xs text-gray-600">動画・テストは、チェックした項目の第1回から選んだ回まで一括で完了になります。チェックを外すと、その回の項目だけ解除されます。</p>
       <div className="mt-3 space-y-2">
       {Array.from({ length: saved.totalLessons }, (_, index) => index + 1).map(lesson => {
         const entry = saved.lessons.find(current => current.lesson === lesson);
         return <div key={lesson} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-t border-gray-100 pt-2 text-sm"><span>第{lesson}回</span>
-          <label className="flex items-center gap-1 whitespace-nowrap"><input type="checkbox" checked={entry?.videoCompleted ?? false} disabled={disabled} onChange={event => changeVideo(lesson, event.target.checked)} />動画</label>
-          <label className="flex items-center gap-1 whitespace-nowrap"><input type="checkbox" checked={entry?.testCompleted ?? false} disabled={disabled} onChange={() => onChange(toggleLesson(saved, lesson, 'testCompleted'))} />テスト</label>
+          <label className="flex items-center gap-1 whitespace-nowrap"><input type="checkbox" checked={entry?.videoCompleted ?? false} disabled={disabled} onChange={event => changeLesson(lesson, 'videoCompleted', event.target.checked)} />動画</label>
+          <label className="flex items-center gap-1 whitespace-nowrap"><input type="checkbox" checked={entry?.testCompleted ?? false} disabled={disabled} onChange={event => changeLesson(lesson, 'testCompleted', event.target.checked)} />テスト</label>
         </div>;
       })}
       </div>

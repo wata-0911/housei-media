@@ -791,13 +791,22 @@ async function runImportedDevCarryForward() {
   assert.equal(await held.count(), 0);
   await card().getByText('動画 1/14', { exact: true }).waitFor();
   await card().getByRole('button', { name: /各回一覧を表示/ }).click();
-  const edited = await commit(frame, claimed, () => card().getByRole('checkbox', { name: 'テスト', exact: true }).nth(1).click());
+  let edited = await commit(frame, claimed, () => card().getByRole('checkbox', { name: 'テスト', exact: true }).nth(1).click());
+  assert.deepEqual(parsed(edited).tracks[0].progress.lessons, [
+    { lesson: 1, videoCompleted: true, testCompleted: true },
+    { lesson: 2, videoCompleted: false, testCompleted: true },
+  ]);
+  const unchecked = await commit(frame, edited, () => card().getByRole('checkbox', { name: 'テスト', exact: true }).nth(1).click());
+  assert.deepEqual(parsed(unchecked).tracks[0].progress.lessons, [
+    { lesson: 1, videoCompleted: true, testCompleted: true },
+  ]);
+  edited = await commit(frame, unchecked, () => card().getByRole('checkbox', { name: 'テスト', exact: true }).nth(1).click());
   const [updated] = parsed(edited).tracks;
   assert.equal(updated.id, track.id);
   assert.equal(updated.owner, originalDetail.id);
   assert.equal(updated.sourceId, originalRow.id);
   assert.deepEqual(updated.progress.lessons, [
-    { lesson: 1, videoCompleted: true, testCompleted: false },
+    { lesson: 1, videoCompleted: true, testCompleted: true },
     { lesson: 2, videoCompleted: false, testCompleted: true },
   ]);
   assert.equal(parsed(edited).primaryRaw, parsed(restored).primaryRaw);
@@ -805,7 +814,7 @@ async function runImportedDevCarryForward() {
   frame = await workspace(page);
   await media().click();
   await card().getByText('動画 1/14', { exact: true }).waitFor();
-  await card().getByText('テスト 1/14', { exact: true }).waitFor();
+  await card().getByText('テスト 2/14', { exact: true }).waitFor();
   assert.deepEqual((await readRaw(frame)).raw, edited.raw);
   assert.equal(await frame.locator('[data-media-held-offering-id="' + matchedOffering + '"]').count(), 0);
   await annual().click();
@@ -1063,7 +1072,7 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   stage = reopened;
   await media.click();
   await sportCard.getByText('動画 1/14', { exact: true }).waitFor();
-  await sportCard.getByText('テスト 1/14', { exact: true }).waitFor();
+  await sportCard.getByText('テスト 2/14', { exact: true }).waitFor();
   assert.equal(await sportCard.getByLabel('予定日', { exact: true }).inputValue(), '2026-12-18');
   stage = await commit(frame, stage, () => sportCard.getByRole('checkbox', { name: '実施済み', exact: true }).click());
   const afterReload = parsed(stage).tracks.find(row => row.owner === sportId);
@@ -1071,11 +1080,11 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   assert.equal(afterReload.progress.assessments[0].id, assessment.id);
   assert.equal(afterReload.progress.assessments[0].completed, true);
   assert.deepEqual(afterReload.progress.lessons, [
-    { lesson: 1, videoCompleted: true, testCompleted: false },
+    { lesson: 1, videoCompleted: true, testCompleted: true },
     { lesson: 2, videoCompleted: false, testCompleted: true },
   ]);
   log('unresolved real catalog media progress', { offeringCourseId: src.courseId, source: src.id, detail: sportId,
-    track: track.id, videoOneAndTestTwoPreserved: true, assessmentPersistedAndEditable: true });
+    track: track.id, videoOneAndTestsThroughTwoPreserved: true, assessmentPersistedAndEditable: true });
   await partialCard.getByText('動画 0/15', { exact: true }).waitFor();
   for (const name of ['合成構成不明メディア', '合成修得済メディア', matchedName]) {
     await frame.locator('[data-media-source-record]').filter({ hasText: name }).getByText('動画 0/14', { exact: true }).waitFor();
