@@ -8,9 +8,63 @@ import { openSameOriginAuthority, sameOriginImportedRows, SAME_ORIGIN_AUTHORITY 
 import { AUTHORITY as separatedAuthority } from '../src/planner/candidate2026/atomic-media.mjs';
 import { initialState, STORAGE_KEY as P, BACKUP_KEY as R } from '../src/planner/backup/storage.ts';
 import { catalog } from '../src/planner/catalog/catalog.ts';
-import { isMediaSchooling } from '../src/planner/progress/mediaSchooling.ts';
+import { completeTestsThroughLesson, completeVideosThroughLesson, isMediaSchooling, toggleLesson } from '../src/planner/progress/mediaSchooling.ts';
 import { createPlannerBackup } from '../src/planner/backup/plannerBackup.ts';
 import { applyImport, importPreview } from '../src/planner/gradeImport/gradeImportApply.ts';
+
+test('media batch completion preserves the other field, later progress, assessments and source input', () => {
+  const course = {
+    offeringId: 'synthetic-media', totalLessons: 6,
+    lessons: [
+      { lesson: 1, videoCompleted: true, testCompleted: false },
+      { lesson: 2, videoCompleted: false, testCompleted: true },
+      { lesson: 4, videoCompleted: true, testCompleted: false },
+      { lesson: 6, videoCompleted: false, testCompleted: true },
+    ],
+    assessments: [{ id: 'synthetic-assessment', type: 'final', label: '期末試験', scheduledDate: null, completed: false }],
+  };
+  const original = structuredClone(course);
+  const tests = completeTestsThroughLesson(course, 3);
+  assert.deepEqual(tests.lessons, [
+    { lesson: 1, videoCompleted: true, testCompleted: true },
+    { lesson: 2, videoCompleted: false, testCompleted: true },
+    { lesson: 3, videoCompleted: false, testCompleted: true },
+    { lesson: 4, videoCompleted: true, testCompleted: false },
+    { lesson: 6, videoCompleted: false, testCompleted: true },
+  ]);
+  assert.deepEqual(tests.assessments, original.assessments);
+  assert.equal(tests.offeringId, original.offeringId);
+  assert.deepEqual(completeTestsThroughLesson(tests, 3), tests);
+  const videos = completeVideosThroughLesson(course, 3);
+  assert.deepEqual(videos.lessons, [
+    { lesson: 1, videoCompleted: true, testCompleted: false },
+    { lesson: 2, videoCompleted: true, testCompleted: true },
+    { lesson: 3, videoCompleted: true, testCompleted: false },
+    { lesson: 4, videoCompleted: true, testCompleted: false },
+    { lesson: 6, videoCompleted: false, testCompleted: true },
+  ]);
+  assert.deepEqual(videos.assessments, original.assessments);
+  assert.deepEqual(course, original);
+});
+
+test('unchecking a test after batch completion clears only that lesson', () => {
+  const course = { totalLessons: 4, lessons: [{ lesson: 2, videoCompleted: true, testCompleted: false }], assessments: [] };
+  const completed = completeTestsThroughLesson(course, 3);
+  const unchecked = toggleLesson(completed, 2, 'testCompleted');
+  assert.deepEqual(unchecked.lessons, [
+    { lesson: 1, videoCompleted: false, testCompleted: true },
+    { lesson: 2, videoCompleted: true, testCompleted: false },
+    { lesson: 3, videoCompleted: false, testCompleted: true },
+  ]);
+  assert.deepEqual(completeTestsThroughLesson(unchecked, 2), completed);
+});
+
+test('batch tests reject an unset total and invalid lesson selections without changing input', () => {
+  const course = { totalLessons: 14, lessons: [], assessments: [] };
+  for (const lesson of [0, -1, 1.5, 15, NaN, Infinity]) assert.equal(completeTestsThroughLesson(course, lesson), null);
+  assert.equal(completeTestsThroughLesson({ ...course, totalLessons: null }, 1), null);
+  assert.deepEqual(course, { totalLessons: 14, lessons: [], assessments: [] });
+});
 
 // Execute the pinned old authority code against the unchanged shared helpers.
 async function openOldAuthority(name, digest) {

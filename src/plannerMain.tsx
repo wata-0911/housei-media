@@ -9,7 +9,9 @@ import PageEdgeNavigation from './components/PageEdgeNavigation';
 import ViewportBottomAd, { hasViewportBottomAd } from './components/ViewportBottomAd';
 import { checkSameOriginEnvironment, openSameOriginAuthority, SAME_ORIGIN_AUTHORITY } from './planner/candidate2026/sameOriginAuthority';
 import { catalog } from './planner/catalog/catalog';
-import { embeddedPlannerParentOrigin, isEmbeddedPlannerBuild, isEmbeddedPlannerDocument } from './planner/candidate2026/embeddedPlanner';
+import { embeddedPlannerDocumentFailure, embeddedPlannerParentOrigin, isEmbeddedPlannerBuild } from './planner/candidate2026/embeddedPlanner';
+import { inspectEmbeddedWorkspace, PlannerEntryFailure, type PlannerEntryDecision, type PlannerEntryReason } from './planner/candidate2026/plannerEntryDiagnostics';
+import PlannerEntryHold from './components/planner/common/PlannerEntryHold';
 
 const plannerEnabled = import.meta.env.VITE_PLANNER_2026_URL === '/planner';
 const isPlannerPath = () => ['/planner', '/planner/'].includes(window.location.pathname);
@@ -21,26 +23,38 @@ function isIsolatedPlannerDocument() {
     && ['127.0.0.1', '[::1]', 'localhost'].includes(hostname);
 }
 
-function hasLocalEditAccess() {
+function localEditFailure(): PlannerEntryReason | null {
   // The build flag enables synthetic loopback editing only. There is no
   // trusted production session/entitlement binding in this candidate.
-  return plannerEnabled && (isEmbeddedPlannerBuild ? isEmbeddedPlannerDocument() : isIsolatedPlannerDocument())
-    && import.meta.env.VITE_PLANNER_2026_ISOLATED_EDIT === '1';
+  if (!plannerEnabled) return 'PLANNER_DISABLED';
+  const documentFailure = isEmbeddedPlannerBuild ? embeddedPlannerDocumentFailure()
+    : isIsolatedPlannerDocument() ? null : 'DOCUMENT_UNEXPECTED';
+  if (documentFailure !== null) return documentFailure;
+  return import.meta.env.VITE_PLANNER_2026_ISOLATED_EDIT === '1' ? null : 'PLANNER_EDIT_OFF';
+}
+
+function hasLocalEditAccess() {
+  return localEditFailure() === null;
 }
 
 const checkEnvironment = () => checkSameOriginEnvironment(
-  isEmbeddedPlannerBuild ? isEmbeddedPlannerDocument : undefined,
+  isEmbeddedPlannerBuild ? () => {
+    const reason = embeddedPlannerDocumentFailure();
+    if (reason !== null) throw new PlannerEntryFailure(reason);
+    return true;
+  } : undefined,
 );
 
-async function canOpenWorkspace() {
-  if (!isEmbeddedPlannerBuild) return plannerEnabled && isIsolatedPlannerDocument();
-  if (!hasLocalEditAccess() || !navigator.locks) return false;
-  try {
-    await checkEnvironment();
-    return hasLocalEditAccess();
-  } catch {
-    return false;
+async function workspaceAccess(): Promise<PlannerEntryDecision> {
+  if (!isEmbeddedPlannerBuild) {
+    return plannerEnabled && isIsolatedPlannerDocument()
+      ? { canOpen: true } : { canOpen: false, reason: 'DOCUMENT_UNEXPECTED' };
   }
+  return inspectEmbeddedWorkspace({
+    documentFailure: localEditFailure,
+    locksAvailable: () => !!navigator.locks,
+    checkEnvironment,
+  });
 }
 
 export function PlannerWorkspace() {
@@ -86,12 +100,13 @@ if (!root) throw new Error('Root element not found');
 
 const appRoot = createRoot(root);
 const parentOrigin = embeddedPlannerParentOrigin();
-void canOpenWorkspace().then(canOpen => {
-  const workspace = canOpen
+void workspaceAccess().then(access => {
+  const canOpen = access.canOpen;
+  const workspace = access.canOpen
     ? <PlannerWorkspace />
-    : <p className="p-4" role="status">{plannerEnabled && (isEmbeddedPlannerBuild || isPlannerPath())
-      ? 'この配信先の編集資格を確認できないため、履修プランナーの保存領域は開きません。'
-      : 'このページでは履修プランナーを利用できません。'}</p>;
+    : plannerEnabled && (isEmbeddedPlannerBuild || isPlannerPath())
+      ? <PlannerEntryHold reason={access.reason} />
+      : <p className="p-4" role="status">このページでは履修プランナーを利用できません。</p>;
   appRoot.render(
     <BrowserRouter>
       {isEmbeddedPlannerBuild

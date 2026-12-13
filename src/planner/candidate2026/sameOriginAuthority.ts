@@ -4,6 +4,7 @@ import { BACKUP_KEY, STORAGE_KEY, withPlannerWriteLock, type PlannerWriteLocks }
 import { createPlannerBackup, parsePlannerBackup, validateBackupState } from '../backup/plannerBackup';
 import { backupRawDigest, canonicalBackupJson } from '../digest';
 import { readBrowserAuthorityInventory } from '../attempts/persistence/authorityInventory';
+import { authorityInventoryFailure, PlannerEntryFailure } from './plannerEntryDiagnostics';
 import { hasImportedMediaEvidence, independentImportedMedia, managedImportedMedia, mediaProgressAccess } from '../gradeImport/importedAchievementCalculations';
 import { schoolingAcademicYear, type ImportedCourseAchievement, type ImportedStudyRecord } from '../gradeImport/gradeImportApply';
 import { isMediaSchooling } from '../progress/mediaSchooling';
@@ -352,13 +353,21 @@ const identity = (track: Track) => JSON.stringify([
   isIndependentTrack(track) ? (track.legacyImport ? canonicalBackupJson(track.legacyImport) : null) : track.legacyOriginal ?? null,
 ]);
 export async function checkSameOriginEnvironment(isExpectedWindow = () => window.top === window.self) {
-  if (!window.isSecureContext || !isExpectedWindow() || !navigator.serviceWorker
-    || navigator.serviceWorker.controller) throw new Error('安全なウィンドウまたは Service Worker の状態を確認できません。');
-  const registrations = await navigator.serviceWorker.getRegistrations();
-  if (!Array.isArray(registrations) || registrations.length || navigator.serviceWorker.controller
-    || (await readBrowserAuthorityInventory()).status !== 'ABSENT' || navigator.serviceWorker.controller) {
-    throw new Error('Service Worker または旧保存領域の状態を確認できません。');
-  }
+  const windowMessage = '安全なウィンドウまたは Service Worker の状態を確認できません。';
+  const inventoryMessage = 'Service Worker または旧保存領域の状態を確認できません。';
+  if (!window.isSecureContext) throw new PlannerEntryFailure('SECURE_CONTEXT_REQUIRED', windowMessage);
+  if (!isExpectedWindow()) throw new PlannerEntryFailure('DOCUMENT_UNEXPECTED', windowMessage);
+  if (!navigator.serviceWorker) throw new PlannerEntryFailure('SERVICE_WORKER_UNAVAILABLE', windowMessage);
+  if (navigator.serviceWorker.controller) throw new PlannerEntryFailure('SERVICE_WORKER_CONTROLLED', windowMessage);
+  let registrations: readonly ServiceWorkerRegistration[];
+  try { registrations = await navigator.serviceWorker.getRegistrations(); }
+  catch { throw new PlannerEntryFailure('SERVICE_WORKER_LIST_UNAVAILABLE', inventoryMessage); }
+  if (!Array.isArray(registrations)) throw new PlannerEntryFailure('SERVICE_WORKER_LIST_UNAVAILABLE', inventoryMessage);
+  if (registrations.length) throw new PlannerEntryFailure('SERVICE_WORKER_REGISTERED', inventoryMessage);
+  if (navigator.serviceWorker.controller) throw new PlannerEntryFailure('SERVICE_WORKER_CONTROLLED', inventoryMessage);
+  const inventoryFailure = authorityInventoryFailure(await readBrowserAuthorityInventory());
+  if (inventoryFailure !== null) throw new PlannerEntryFailure(inventoryFailure, inventoryMessage);
+  if (navigator.serviceWorker.controller) throw new PlannerEntryFailure('SERVICE_WORKER_CONTROLLED', inventoryMessage);
 }
 
 export type BackupShareKind = 'authority' | 'authority-original' | 'legacy' | 'legacy-originals' | 'restore-protection';

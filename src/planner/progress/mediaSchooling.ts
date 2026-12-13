@@ -33,8 +33,7 @@ export function toggleLesson<T extends ProgressBody>(course: T, lesson: number, 
   return { ...course, lessons };
 }
 
-/** Marks videos through the selected lesson as complete without changing tests or assessments. */
-export function completeVideosThroughLesson<T extends ProgressBody>(course: T, throughLesson: number): T | null {
+function completeLessonsThrough<T extends ProgressBody>(course: T, throughLesson: number, field: 'videoCompleted' | 'testCompleted'): T | null {
   if (course.totalLessons === null || !Number.isInteger(course.totalLessons) || course.totalLessons < 1 || !Number.isInteger(throughLesson) || throughLesson < 1 || throughLesson > course.totalLessons) return null;
   const lessonsByNumber = new Map<number, MediaLessonProgress>();
   for (const lesson of course.lessons) {
@@ -45,9 +44,19 @@ export function completeVideosThroughLesson<T extends ProgressBody>(course: T, t
   }
   for (let lesson = 1; lesson <= throughLesson; lesson += 1) {
     const current = lessonsByNumber.get(lesson);
-    lessonsByNumber.set(lesson, { lesson, videoCompleted: true, testCompleted: current?.testCompleted ?? false });
+    lessonsByNumber.set(lesson, { lesson, videoCompleted: current?.videoCompleted ?? false, testCompleted: current?.testCompleted ?? false, [field]: true });
   }
   return { ...course, lessons: [...lessonsByNumber.values()].sort((a, b) => a.lesson - b.lesson) };
+}
+
+/** Marks videos through the selected lesson as complete without changing tests or assessments. */
+export function completeVideosThroughLesson<T extends ProgressBody>(course: T, throughLesson: number): T | null {
+  return completeLessonsThrough(course, throughLesson, 'videoCompleted');
+}
+
+/** Marks tests through the selected lesson as complete without changing videos or assessments. */
+export function completeTestsThroughLesson<T extends ProgressBody>(course: T, throughLesson: number): T | null {
+  return completeLessonsThrough(course, throughLesson, 'testCompleted');
 }
 
 export function assessmentLabel(assessment: MediaAssessment): string {
