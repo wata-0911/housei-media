@@ -1093,11 +1093,118 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   await frame.getByRole('button', { name: '全科目を共有' }).click();
   const dialog = frame.getByRole('dialog', { name: 'メディア進捗を共有' });
   await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
-  await dialog.getByText('PNGを生成しました。共有・保存ボタンから保存できます。', { exact: true }).waitFor();
+  const preview = dialog.getByRole('img', { name: '生成されたメディア進捗画像' });
+  await preview.waitFor();
+  const saveImage = dialog.getByRole('link', { name: 'ファイルをダウンロード' });
+  const firstUrl = await saveImage.getAttribute('href');
+  log('media PNG download target', { scheme: new URL(firstUrl).protocol });
+  const dimensions = await preview.evaluate(async image => {
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  });
+  const pngName = 'メディアスクーリング進捗.png';
+  const downloaded = await download(page, () => saveImage.click(), pngName);
+  assert.deepEqual([...downloaded.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.deepEqual([downloaded.readUInt32BE(16), downloaded.readUInt32BE(20)], dimensions);
+  assert.ok(dimensions.every(value => value > 1));
+  log('media PNG downloaded bytes', { scheme: new URL(firstUrl).protocol, dimensions, bytes: downloaded.length, sha256: digest(downloaded) });
+  assert.equal(new URL(firstUrl).protocol, 'blob:');
   await shot('media-share');
+
+  await frame.locator('body').evaluate(() => {
+    window.fixtureMediaShare = { mode: 'completed', calls: [] };
+    window.fixtureRevoked = [];
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.revokeObjectURL = url => { window.fixtureRevoked.push(url); revoke(url); };
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => window.fixtureMediaShare.mode !== 'unsupported' });
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async ({ files }) => {
+      window.fixtureMediaShare.calls.push({ active: navigator.userActivation.isActive, bytes: files[0].size,
+        mime: files[0].type, name: files[0].name,
+        hash: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await files[0].arrayBuffer())),
+          byte => byte.toString(16).padStart(2, '0')).join('') });
+      if (window.fixtureMediaShare.mode === 'pending') await new Promise(resolve => { window.fixtureShareRelease = resolve; });
+      if (window.fixtureMediaShare.mode === 'cancelled') throw new DOMException('', 'AbortError');
+      if (window.fixtureMediaShare.mode === 'failed') throw new DOMException('', 'NotAllowedError');
+    } });
+  });
+  const shareButton = dialog.getByRole('button', {name: '共有・保存', exact:true});
+  for (const [mode, label] of [
+    ['completed', /共有操作が終了しました。保存先をご確認/],
+    ['unsupported', /画像共有を利用できません/],
+    ['cancelled', /共有をキャンセルしました/],
+    ['failed', /画像を共有できませんでした/],
+  ]) {
+    await frame.locator('body').evaluate((_, value) => { window.fixtureMediaShare.mode = value; }, mode);
+    await shareButton.click();
+    await dialog.getByText(label).waitFor();
+  }
+  const calls = await frame.locator('body').evaluate(() => window.fixtureMediaShare.calls);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(call => call.active && call.name === pngName && call.mime === 'image/png'
+    && call.hash === digest(downloaded) && call.bytes === downloaded.length));
   assert.ok(await dialog.getByText(/合成構成不明メディア/).count() > 0);
+
+  const comment = dialog.getByRole('textbox', { name: 'ひとこと（任意）' });
+  await comment.fill('合成コメント');
+  assert.equal(await saveImage.count(), 0);
+  assert.equal(await shareButton.count(), 0);
+  assert.equal(await preview.count(), 0);
+  await comment.fill('');
+  assert.equal(await saveImage.count(), 0);
+  await dialog.getByRole('button', {name:'画像生成',exact:true}).click();
+  await preview.waitFor();
+  const unusedUrl = await saveImage.getAttribute('href');
+  assert.notEqual(unusedUrl, firstUrl);
+  await dialog.getByRole('radio', { name: '進捗＋試験' }).check();
+  assert.equal(await saveImage.count(), 0);
+  const revoked = await frame.locator('body').evaluate(() => window.fixtureRevoked);
+  assert.ok(revoked.includes(unusedUrl));
+
+  const childFrame = page.frames().find(documentFrame => new URL(documentFrame.url()).origin === child);
+  assert.ok(childFrame);
+  await childFrame.evaluate(() => {
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function () {
+      if (!this.src.startsWith('data:image/svg+xml')) return decode.call(this);
+      return decode.call(this).then(() => new Promise(resolve => {
+        window.fixtureImageRelease = () => { HTMLImageElement.prototype.decode = decode; resolve(); };
+      }));
+    };
+  });
+  await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
+  await childFrame.waitForFunction(() => Boolean(window.fixtureImageRelease));
+  await comment.fill('生成中に編集');
+  await childFrame.evaluate(async () => {
+    window.fixtureImageRelease();
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await saveImage.count(), 0);
+  assert.equal(await preview.count(), 0);
+  await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
+  await preview.waitFor();
+
+  await childFrame.evaluate(() => { window.fixtureMediaShare.mode = 'pending'; });
+  await shareButton.click();
+  await childFrame.waitForFunction(() => Boolean(window.fixtureShareRelease));
+  await comment.fill('共有操作中に編集');
+  assert.equal(await saveImage.count(), 0);
+  assert.equal(await shareButton.count(), 0);
+  assert.ok(await dialog.getByRole('button', { name: '画像生成', exact: true }).isDisabled());
+  await childFrame.evaluate(() => window.fixtureShareRelease());
+  await childFrame.waitForFunction(() => [...document.querySelectorAll('button')]
+    .some(button => button.textContent === '画像生成' && !button.disabled));
+  assert.equal(await dialog.getByText(/共有操作が終了しました/).count(), 0);
+  await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
+  await preview.waitFor();
+  const closeUrl = await saveImage.getAttribute('href');
   await dialog.getByRole('button', { name: '共有モーダルを閉じる' }).click();
-  log('CSV and media PNG parity', { localCsvDownload: true, pngPreviewGenerated: true, gradeBearingPlanPngHidden: true });
+  assert.ok(await frame.locator('body').evaluate((_, url) => window.fixtureRevoked.includes(url), closeUrl));
+  const afterExport = await readRaw(frame);
+  assert.deepEqual(afterExport, stage);
+  log('CSV and media PNG parity', { localCsvDownload: true, actualDownload: {name:pngName, width:dimensions[0],
+    height:dimensions[1], mime:calls[0].mime, bytes:downloaded.length, sha256:digest(downloaded)}, shareActivation:true,
+    unsupported:true, cancelled:true, failed:true, staleEditAndRevertRejected:true, unusedUrlRevoked:true,
+    closeUrlRevoked:true, delayedRenderDiscarded:true, inFlightShareDoesNotReviveOldImage:true, storageUnchanged:true, gradeBearingPlanPngHidden: true });
   stage = await readRaw(frame);
   await annual.click();
   const official = await revealOfficial(frame, src.id);

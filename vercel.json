@@ -82,7 +82,8 @@
     "deploymentEnabled": {
       "feature/planner-2026-stage29-20261118": false,
       "feature/planner-2026-a-release-20261210": false,
-      "fix/planner-entry-media-privacy-20261213": false
+      "fix/planner-entry-media-privacy-20261213": false,
+      "fix/planner-media-png-download-20261214": false
     }
   }
 }
