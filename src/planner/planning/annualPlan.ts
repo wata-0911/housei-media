@@ -7,7 +7,7 @@ import type { ImportedCourseAchievement } from '../gradeImport/gradeImportApply'
 export const creditCategories = ['一般教育：人文', '一般教育：社会', '一般教育：自然', '一般教育：その他', '外国語', '保健体育', '専門教育'] as const;
 export const classificationStates = ['選択した所属のカリキュラム対象外', '教職等・通常カリキュラム対象外', '対応情報を確認中', '所属を選択すると区分を表示'] as const;
 export type CreditCategory = typeof creditCategories[number];
-export type CreditClassification = CreditCategory | typeof classificationStates[number];
+export type CreditClassification = CreditCategory | typeof classificationStates[number] | 'コース確定後に区分を表示';
 export const isCreditCategory = (value: CreditClassification): value is CreditCategory => creditCategories.some(category => category === value);
 /** Only explicit, recognisable grade-table labels override catalog mapping. */
 export function categoryFromImportRaw(raw: string | null): CreditCategory | null {

@@ -1,18 +1,21 @@
 import { useState } from 'react';
 import type { GraduationProfile, PlannerCatalog } from '../../../planner/plannerCatalog';
+import { JAPANESE_COURSE_PENDING, japaneseLiteratureScopes } from '../../../planner/graduation/japaneseLiterature';
 import { selectablePrograms } from '../../../planner/planning/annualPlan';
 import { graduationProfileValidationError, normalizeAdmissionYear } from '../../../planner/graduation/graduationProfile';
 
 type Props = {
   catalog: PlannerCatalog;
   scopeId: string | null;
+  japaneseCoursePending?: boolean;
+  onJapaneseCoursePending?: () => void;
   profile: GraduationProfile;
   disabled: boolean;
   onScopeChange: (scopeId: string | null) => void;
   onProfileChange: (profile: GraduationProfile) => void;
 };
 
-export default function ProfileBasicSettings({ catalog, scopeId, profile, disabled, onScopeChange, onProfileChange }: Props) {
+export default function ProfileBasicSettings({ catalog, scopeId, japaneseCoursePending, onJapaneseCoursePending, profile, disabled, onScopeChange, onProfileChange }: Props) {
   const [admissionYearDraft, setAdmissionYearDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const programs = selectablePrograms(catalog);
@@ -42,10 +45,13 @@ export default function ProfileBasicSettings({ catalog, scopeId, profile, disabl
     <p className="mt-2 text-sm text-gray-600">所属と入学情報は、科目の区分表示・卒業要件・卒論手続の判定に共通して使用します。</p>
     <div className="mt-4 grid gap-4 sm:grid-cols-2">
       <label htmlFor="profile-program-scope" className="grid gap-1 text-sm">所属学科
-        <select id="profile-program-scope" aria-label="所属学科" value={legacyCommon ? '' : scopeId ?? ''} disabled={disabled} onChange={event => onScopeChange(event.target.value || null)} className="min-w-0 border border-gray-300 bg-white p-2 disabled:opacity-50">
+        <select id="profile-program-scope" aria-label="所属学科" value={japaneseCoursePending ? JAPANESE_COURSE_PENDING : legacyCommon ? '' : scopeId ?? ''} disabled={disabled} onChange={event => event.target.value === JAPANESE_COURSE_PENDING
+          ? onJapaneseCoursePending?.() : onScopeChange(event.target.value || null)} className="min-w-0 border border-gray-300 bg-white p-2 disabled:opacity-50">
           <option value="">所属を選択してください</option>
           {[...new Set(programs.map(program => program.faculty))].map(faculty => <optgroup key={faculty} label={faculty ?? '学部未設定'}>
             {programs.filter(program => program.faculty === faculty).map(program => <option key={program.scopeId} value={program.scopeId}>{program.displayName}</option>)}
+            {faculty === '文学部' && onJapaneseCoursePending && japaneseLiteratureScopes(catalog).length === 3
+              && <option value={JAPANESE_COURSE_PENDING}>文学部 / 日本文学科 / コース未選択</option>}
           </optgroup>)}
         </select>
       </label>
@@ -64,6 +70,7 @@ export default function ProfileBasicSettings({ catalog, scopeId, profile, disabl
       </label>
     </div>
     <p className="mt-3 text-sm text-gray-600">所属学科を変更しても、学科ごとの卒業論文進捗は保持されます。すべての開講科目を引き続き検索・追加できます。</p>
+    {japaneseCoursePending && <p className="mt-2 text-sm text-gray-700">卒論の第1次指導までコース未選択で記録できます。コース別の区分と卒業判定は保留します。</p>}
     {legacyCommon && <p className="mt-2 text-sm text-amber-800">以前の共通scope設定を保持しています。区分別集計を表示するには所属学科を選択してください。</p>}
     {error && <p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
   </section>;

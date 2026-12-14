@@ -4,19 +4,21 @@ import { supportsThesisSelection, thesisPolicyForScope } from '../../../planner/
 type Props = {
   catalog: PlannerCatalog;
   scopeId: string | null;
+  japaneseCoursePending?: boolean;
   thesis: ThesisProgress;
   disabled: boolean;
   onThesisSelectionChange: (selection: ThesisSelection) => void;
   onThesisStatusChange: (status: ThesisProgress['status']) => void;
 };
 
-export default function ProgramSettings({ catalog, scopeId, thesis, disabled, onThesisSelectionChange, onThesisStatusChange }: Props) {
+export default function ProgramSettings({ catalog, scopeId, japaneseCoursePending, thesis, disabled, onThesisSelectionChange, onThesisStatusChange }: Props) {
   const legacyCommon = catalog.programs.find(program => program.scopeId === scopeId && program.isCommon);
-  const thesisPolicy = thesisPolicyForScope(catalog, scopeId);
-  if (scopeId === null) return null;
+  const thesisPolicy = japaneseCoursePending ? 'required' : thesisPolicyForScope(catalog, scopeId);
+  if (scopeId === null && !japaneseCoursePending) return null;
 
   return <section className="bg-white border border-gray-200 p-5 sm:p-7" aria-labelledby="program-heading">
     <h2 id="program-heading" className="text-xl text-[#002255] mb-3">卒業論文設定</h2>
+    {japaneseCoursePending && <p className="text-sm text-gray-700">日本文学科の卒論は必修です。ここでの記録をコース別の進捗へ適用する際は確認が必要です。</p>}
     {supportsThesisSelection(catalog, scopeId) && <fieldset className="max-w-xl">
       <legend className="text-sm mb-2">卒業論文</legend>
       <div className="flex flex-wrap gap-2">

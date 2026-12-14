@@ -5,22 +5,27 @@ import { useState } from 'react';
 import type { Offering } from '../../../planner/plannerCatalog';
 import { searchOfferings, type SearchMatchMode } from '../../../planner/calculations';
 import { matchesPublicCourseSearch, PUBLIC_COURSE_TITLE } from '../../../planner/planning/publicCourses';
-import { eligibilityYearsLabel, filterOfferingsByYear, showSyntheticPublicCourse, yearEligibility, type AcademicYearLevel } from '../../../planner/planning/yearEligibility';
+import { createSearchYearAssessment, showSyntheticPublicCourse, type AcademicYearLevel } from '../../../planner/planning/yearEligibility';
 import type { PlannerCatalog } from '../../../planner/plannerCatalog';
 
-type Props = { curriculumProgress?: CurriculumProgressResult; classify: ReturnType<typeof createCreditClassifier>; catalog: PlannerCatalog; selectedScopeId: string | null; offerings: Offering[]; addedIds: Set<string>; disabled: boolean; onAdd: (id: string) => void; onAddPublicCourse: () => void };
-export default function CourseSearch({ curriculumProgress, classify, catalog, selectedScopeId, offerings, addedIds, disabled, onAdd, onAddPublicCourse }: Props) {
+type Props = { curriculumProgress?: CurriculumProgressResult; classify: ReturnType<typeof createCreditClassifier>; catalog: PlannerCatalog; selectedScopeId: string | null; japaneseCoursePending: boolean; offerings: Offering[]; addedIds: Set<string>; disabled: boolean; onAdd: (id: string) => void; onAddPublicCourse: () => void };
+export default function CourseSearch({ curriculumProgress, classify, catalog, selectedScopeId, japaneseCoursePending, offerings, addedIds, disabled, onAdd, onAddPublicCourse }: Props) {
   const [query, setQuery] = useState('');
   const [matchMode, setMatchMode] = useState<SearchMatchMode>('partial');
   const [limit, setLimit] = useState(30);
   const [targetYear, setTargetYear] = useState<AcademicYearLevel | null>(null);
   const [includeUnknown, setIncludeUnknown] = useState(false);
   const queryMatches = searchOfferings(offerings, query, matchMode);
-  const matches = filterOfferingsByYear(queryMatches, selectedScopeId, targetYear, includeUnknown, catalog);
+  const assessYear = createSearchYearAssessment(catalog, selectedScopeId, japaneseCoursePending);
+  const assessed = queryMatches.map(offering => ({ offering, ...assessYear(offering, targetYear) }));
+  const matches = assessed.filter(({ eligibility }) => eligibility === null || eligibility === 'eligible'
+    || (includeUnknown && eligibility === 'unknown'));
   const includesPublicCourse = matchMode === 'partial' ? matchesPublicCourseSearch(query) : query.normalize('NFKC').trim() === PUBLIC_COURSE_TITLE;
   const showPublicCourse = includesPublicCourse && showSyntheticPublicCourse(targetYear, includeUnknown);
-  const eligibleCount = targetYear === null ? 0 : queryMatches.filter(offering => yearEligibility(offering, selectedScopeId, targetYear, catalog) === 'eligible').length;
-  const unknownCount = targetYear === null ? 0 : queryMatches.filter(offering => yearEligibility(offering, selectedScopeId, targetYear, catalog) === 'unknown').length;
+  const eligibleCount = assessed.filter(({ eligibility }) => eligibility === 'eligible').length;
+  const unknownCount = assessed.filter(({ eligibility }) => eligibility === 'unknown').length;
+  const showOrigin = (offering: Offering) => japaneseCoursePending && offering.department && offering.subjectCode
+    && offerings.some(other => other.id !== offering.id && other.name === offering.name && other.subjectCode === offering.subjectCode);
   return <section aria-labelledby="course-search-heading" className="bg-white border border-gray-200 p-5 sm:p-7">
     <h2 id="course-search-heading" className="text-xl text-[#002255] mb-5">科目を探す</h2>
     <p className="mb-4 text-sm text-gray-600">検索結果は方式・開講期を含め2026年度カタログの情報です。追加時の履修予定年度は未設定で、追加後に編集できます。2027年度以降の開講状況は未確認です。</p>
@@ -49,7 +54,9 @@ export default function CourseSearch({ curriculumProgress, classify, catalog, se
       </label>
       {targetYear !== null && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeUnknown} onChange={event => { setIncludeUnknown(event.target.checked); setLimit(30); }} />履修可否が判定できない科目も表示</label>}
     </div>
-    {selectedScopeId === null && targetYear !== null && <p className="mt-3 text-xs text-gray-600">所属を選択すると履修可能学年をより正確に判定できます。</p>}
+    {selectedScopeId === null && targetYear !== null && <p className="mt-3 text-xs text-gray-600">{japaneseCoursePending
+      ? '開講の学年と日本文学科のコース対応が一致しない科目は判定保留です。'
+      : '所属を選択すると履修可能学年をより正確に判定できます。'}</p>}
     <p role="status" className="text-sm text-gray-600 my-4">全{offerings.length}件中 {matches.length}件・{Math.min(limit, matches.length)}件表示{targetYear !== null && <> / {targetYear}年次で履修可 {eligibleCount}件 / 判定保留 {unknownCount}件</>}</p>
     {matches.length === 0 && !showPublicCourse && <p className="py-6 text-gray-600">一致する科目はありません。検索語を変えてください。</p>}
     <ul aria-label="検索結果" tabIndex={0} className="divide-y divide-gray-100 max-h-[36rem] overflow-y-auto pr-2">
@@ -63,13 +70,14 @@ export default function CourseSearch({ curriculumProgress, classify, catalog, se
         <button type="button" disabled={disabled} onClick={onAddPublicCourse} aria-label="公開科目を履修計画に追加"
           className="planner-button planner-button--navy shrink-0 rounded-sm bg-[#002255] text-white px-4 py-2 text-sm disabled:bg-gray-200 disabled:text-gray-600">計画に追加</button>
       </li>}
-      {matches.slice(0, limit).map(o => <li key={o.id} className="py-4 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
+      {matches.slice(0, limit).map(({ offering: o, label }) => <li key={o.id} className="py-4 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
         <div className="min-w-0">
           <h3 className="font-medium break-words">{o.name}</h3>
           <ClassificationLabel value={classify(o)} />
           <p className="text-sm text-gray-600 mt-1">{[o.deliveryCategory ?? (o.method === 'correspondence' ? '通信学習' : 'スクーリング'), o.period, o.credits === null ? '単位数不明' : `${o.credits}単位`].filter(Boolean).join(' / ')}</p>
           <p className="text-xs text-gray-500 mt-1">科目コード：{o.subjectCode ?? '—'} / クラス：{o.classCode ?? '—'}</p>
-          <p className="text-xs text-gray-500 mt-1">{eligibilityYearsLabel(o, selectedScopeId, catalog)}</p>
+          {showOrigin(o) && <p className="text-xs text-gray-500 mt-1">開講元：{o.department}</p>}
+          <p className="text-xs text-gray-500 mt-1">{label}</p>
           {curriculumProgress && curriculumOfferingAdvisories(o, curriculumProgress).map(warning => <p key={warning} className="mt-2 text-xs text-amber-900">{warning}</p>)}
         </div>
         <button type="button" disabled={disabled || addedIds.has(o.id)} onClick={() => onAdd(o.id)} aria-label={`${o.name}（${o.classCode ?? o.deliveryCategory ?? o.method}）を履修計画に追加`}

@@ -17,6 +17,7 @@ import { initialState, loadState, recoverPlannerState, savePlannerState, STORAGE
   type LoadResult } from '../planner/backup/storage';
 
 import type { ImportedCourseUserMeta, PlannerItem, PlannerState, PublicCourse } from '../planner/plannerCatalog';
+import { commonJapaneseLiteratureCards, createJapaneseLiteratureClassifier, japaneseLiteratureScopes } from '../planner/graduation/japaneseLiterature';
 import { calculateGraduationProgress } from '../planner/graduation/graduationProgress';
 import { removePlannerItem, removePublicCourse, restorePlannerItem, restorePublicCourse, type RemovedPlanEntry } from '../planner/planning/removeUndo';
 import { createPublicCourse, isValidPublicCourseTitle, normalizePublicCourseTitle } from '../planner/planning/publicCourses';
@@ -75,6 +76,10 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
   }, []);
   const writePending = useRef(false);
   const recoveryOperation = useRef(0);
+  const [japaneseReview, setJapaneseReview] = useState<{
+    raw: string | null; generation: string; description: string;
+    edit: Parameters<SameOriginAuthority['changeJapaneseLiterature']>[1];
+  } | null>(null);
   const [saving, setSaving] = useState(false);
   const [importEpoch, setImportEpoch] = useState(0);
   const [restoringBackup, setRestoringBackup] = useState(false);
@@ -159,7 +164,9 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
   const state = loaded.state;
   const progressForDisplay = authorityProgress ?? state.mediaSchoolingProgress;
   const displayState = authorityProgress ? { ...state, mediaSchoolingProgress: authorityProgress } : state;
-  const classify = createCreditClassifier(catalog, state.selectedScopeId);
+  const japanese = independent?.japaneseLiterature;
+  const japanesePending = japanese?.pending === true;
+  const classify = japanesePending ? createJapaneseLiteratureClassifier(catalog) : createCreditClassifier(catalog, state.selectedScopeId);
   const thesisProgress = thesisProgressForScope(state, catalog, state.selectedScopeId);
   const thesisGuidance = guidanceForScope(state, state.selectedScopeId);
   const importedDerived = deriveImportedAchievements(state.importedStudyRecords, offeringsById, state.items, state.importedCourseAchievements, catalog, state.selectedScopeId);
@@ -201,6 +208,12 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
   const graduationProgress = calculateGraduationProgress(state.items, catalog, state.selectedScopeId, state.publicCourses,
     thesisProgress.selection, state.importedStudyRecords, state.importedCourseAchievements, state.graduationProfile,
     thesisProgress, state.correspondenceProgress, [], commonMedia);
+  const japaneseCommon = japanesePending ? commonJapaneseLiteratureCards(japaneseLiteratureScopes(catalog).map(scope => {
+    const thesis = thesisProgressForScope(state, catalog, scope);
+    return calculateGraduationProgress(state.items, catalog, scope, state.publicCourses, thesis.selection,
+      state.importedStudyRecords, state.importedCourseAchievements, state.graduationProfile,
+      thesis, state.correspondenceProgress, [], commonMedia).cards;
+  })) : undefined;
   const curriculumCourseView = deriveCurriculumCourseView(displayState, catalog);
   // A grade-table total does not identify the learner's active Media attempt.
   const partialEarnedMediaSourceIds = new Set(state.importedCourseAchievements
@@ -258,7 +271,7 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
     });
   const exportPresentation = plannerExportPresentation(displayState, catalog, mediaAccess.heldOfferingIds);
   const annualLimitRows = annualCreditLimitReferences(state.items, offeringsById, state.importedCourseAchievements);
-  const profileNeedsAttention = state.selectedScopeId === null || missingGraduationProfilePrerequisites(state.graduationProfile).length > 0;
+  const profileNeedsAttention = (state.selectedScopeId === null && !japanesePending) || missingGraduationProfilePrerequisites(state.graduationProfile).length > 0;
 
   useEffect(() => {
     if (authority) {
@@ -312,17 +325,20 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
   }, [authority, markGradeDraft]);
 
   async function commit(next: PlannerState, message: string, beforeWrite?: () => void,
-    media?: AuthorityMediaEdit): Promise<boolean> {
+    media?: AuthorityMediaEdit, affiliationEdit?: Parameters<SameOriginAuthority['changeJapaneseLiterature']>[1]): Promise<boolean> {
     if (loaded.error || writePending.current) return false;
     writePending.current = true; setSaving(true);
     try {
       if (authority) {
         const stillCurrent = documentGeneration;
-        applyAuthorityView(await authority.save(loaded.raw, next, () => {
+        const isCurrent = () => {
           if (documentGenerationRef.current !== stillCurrent) return false;
           beforeWrite?.();
           return true;
-        }, media));
+        };
+        applyAuthorityView(affiliationEdit
+          ? await authority.changeJapaneseLiterature(loaded.raw, affiliationEdit, isCurrent)
+          : await authority.save(loaded.raw, next, isCurrent, media));
         setUndoItem(null);
         setUndoImport(null);
       } else {
@@ -336,6 +352,34 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
       setSaveError(`${error instanceof Error ? error.message : '保存できませんでした。'} 変更は反映していません。保存設定・空き容量を確認し、再操作してください。`);
       return false;
     } finally { writePending.current = false; setSaving(false); }
+  }
+
+  function changeJapaneseAffiliation(affiliation: string | null, pending = false) {
+    if (pending) {
+      setJapaneseReview({ raw: loaded.raw, generation: documentGeneration, edit: { affiliation: null, pending: true, applyThesis: false },
+        description: japanese ? '日本文学科のコースを未選択に戻します。各コースの卒論記録は保持します。'
+          : '保存形式を更新し、移行前の原文を保持します。従来版ではこの新版形式を開けません。' });
+      return;
+    }
+    setJapaneseReview(null);
+    return commit(stateForScopeChange(state, catalog, affiliation), '所属を保存しました。卒業論文の進捗は各コースに保持します。', undefined, undefined,
+      japanese ? { affiliation, pending: false, applyThesis: false } : undefined);
+  }
+
+  function applyUnassignedThesis() {
+    const unassigned = japanese?.unassignedThesis;
+    if (!unassigned || state.selectedScopeId === null) return;
+    const label = { planned: '計画中', in_progress: '執筆中', earned: '修得済み' }[unassigned];
+    setJapaneseReview({ raw: loaded.raw, generation: documentGeneration,
+      edit: { affiliation: state.selectedScopeId, pending: false, applyThesis: true },
+      description: `コース確定前の卒論記録（${label}）を現在のコースに適用します。異なる既存記録がある場合は、両方の記録を保持して適用を保留します。` });
+  }
+
+  function confirmJapaneseReview() {
+    const review = japaneseReview;
+    setJapaneseReview(null);
+    if (!review || review.raw !== loaded.raw || review.generation !== documentGeneration || loaded.error) return;
+    return commit(state, '日本文学科の設定を保存しました。', undefined, undefined, review.edit);
   }
 
   function claimLegacyProgress(review: LegacyProgressReview, reviewedRaw: string, stillConfirmed: () => boolean) {
@@ -734,7 +778,7 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
       {activeTab === 'annual' && <div id="annual-panel" role="tabpanel" aria-labelledby="annual-tab" className="space-y-6">
         {profileNeedsAttention && <p className="border-l-4 border-sky-600 bg-sky-50 p-3 text-sm text-sky-900">卒業判定に必要なプロフィール設定があります。プロフィールタブで確認してください。</p>}
         <AnnualCreditLimitNotice rows={annualLimitRows} />
-        <CourseSearch curriculumProgress={curriculumProgress} classify={classify} catalog={catalog} selectedScopeId={state.selectedScopeId} offerings={catalog.offerings} addedIds={new Set(state.items.map(item => item.offeringId))} disabled={loaded.error !== null || saving} onAdd={addOffering} onAddPublicCourse={addPublicCourse} />
+        <CourseSearch curriculumProgress={curriculumProgress} classify={classify} catalog={catalog} selectedScopeId={state.selectedScopeId} japaneseCoursePending={japanesePending} offerings={catalog.offerings} addedIds={new Set(state.items.map(item => item.offeringId))} disabled={loaded.error !== null || saving} onAdd={addOffering} onAddPublicCourse={addPublicCourse} />
         {mediaAccess.heldOfferingIds.size > 0 && <p className="text-sm text-amber-900">履修回を確認できないメディア進捗は、メディアタブで閲覧できます。履修計画の進捗表示と書き出しでは保留しています。</p>}
         <CurriculumCourseList key={importEpoch} heldMediaOfferingIds={mediaAccess.heldOfferingIds} catalog={catalog} classify={classify} view={curriculumCourseView} publicCourses={state.publicCourses} offerings={offeringsById} disabled={loaded.error !== null || saving} onChange={changeItem} onChangeImportedMeta={changeImportedUserMeta} onChangeImportedCourse={changeImportedCourseAchievement} onRemove={removeItem} onChangePublicCourse={changePublicCourse} onRemovePublicCourse={removePublic} onChangeEvaluation={changeEvaluation} onChangeCorrespondence={changeCorrespondenceProgress} onOpenMedia={() => setActiveTab('media')} />
         <PlannerExportActions presentation={exportPresentation} />
@@ -765,6 +809,7 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
             allowDraftEditing={Boolean(authority && restoringBackup && !loaded.error)} />
         </details>
         <ImportedAchievements records={state.importedStudyRecords} courseRows={state.importedCourseAchievements} offerings={catalog.offerings} catalog={catalog} notices={graduationProgress.importedWarnings} disabled={loaded.error !== null || saving} onChange={changeImportedAchievement} onChangeCourse={changeImportedCourseAchievement} onDelete={deleteImportedAchievement} />
+        {japaneseCommon && <GraduationProgress progress={graduationProgress} commonCards={japaneseCommon} />}
         {selectablePrograms(catalog).some(program => program.scopeId === state.selectedScopeId) && <><GraduationProgress progress={graduationProgress} context={{ catalog, scopeId: state.selectedScopeId, profile: state.graduationProfile, importedRows: state.importedCourseAchievements }} onOpenProfile={openProfileFromCondition} />{shouldShowThesisGuidance(state, catalog, state.selectedScopeId) && <ThesisGuidance key={importEpoch} disabled={loaded.error !== null || saving} catalog={catalog} scopeId={state.selectedScopeId} profile={state.graduationProfile} progress={thesisGuidance} eligibilityCredits={guidanceEligibilityCredits(state, catalog)} onChange={next => state.selectedScopeId && commit({ ...state, thesisGuidanceByScope: { ...state.thesisGuidanceByScope, [state.selectedScopeId]: next } }, '卒論手続の記録を保存しました。')} />}</>}
       </div>}
       {activeTab === 'media' && <div id="media-panel" role="tabpanel" aria-labelledby="media-tab" tabIndex={-1} className="scroll-mt-40 md:scroll-mt-24">
@@ -773,19 +818,26 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
           independentRows={independentRows} heldIndependentRecordIds={independent?.heldIndependentRecordIds} independentProgress={independent?.independentProgress} needsIndependentUpgrade={independent?.needsIndependentUpgrade} onExportUpgradeBackup={exportBeforeIndependentUpgrade} onIndependentChange={changeIndependentProgress} />
       </div>}
       {activeTab === 'profile' && <div ref={profilePanelRef} id="profile-panel" role="tabpanel" aria-labelledby="profile-tab" tabIndex={-1} className="scroll-mt-24">
+        {japaneseReview && japaneseReview.raw === loaded.raw && japaneseReview.generation === documentGeneration && !loaded.error
+          && <section aria-label="日本文学科の保存確認" className="mb-4 border border-amber-400 bg-amber-50 p-4">
+            <p role="status" className="text-sm">{japaneseReview.description}</p>
+            <div className="mt-2 flex flex-wrap gap-3">
+              <button type="button" className="planner-button planner-button--navy border px-3 py-2" disabled={saving} onClick={confirmJapaneseReview}>確認して保存</button>
+              <button type="button" className="planner-button border px-3 py-2" disabled={saving} onClick={() => setJapaneseReview(null)}>取り消す</button>
+            </div>
+          </section>}
         <PlannerProfileTab
           catalog={catalog}
           scopeId={state.selectedScopeId}
           profile={state.graduationProfile}
-          thesis={thesisProgress}
+          thesis={japanesePending ? { selection: 'selected', status: japanese?.unassignedThesis ?? 'not_started' } : thesisProgress}
+          japaneseCoursePending={japanesePending}
+          unassignedThesis={japanese?.unassignedThesis}
+          onJapaneseCoursePending={authority ? () => changeJapaneseAffiliation(null, true) : undefined}
+          onApplyUnassignedThesis={applyUnassignedThesis}
           disabled={loaded.error !== null || saving}
           recognitionWarning={loaded.recognitionWarning}
-          onScopeChange={selectedScopeId =>
-            commit(
-              stateForScopeChange(state, catalog, selectedScopeId),
-              '所属を保存しました。卒業論文の進捗は学科ごとに保存します。'
-            )
-          }
+          onScopeChange={selectedScopeId => changeJapaneseAffiliation(selectedScopeId)}
           onProfileChange={graduationProfile =>
             commit({ ...state, graduationProfile }, 'プロフィール設定を保存しました。')
           }
@@ -795,8 +847,9 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
               '卒業論文の選択を保存しました。'
             )
           }
-          onThesisStatusChange={status =>
-            commit(
+          onThesisStatusChange={status => japanesePending
+            ? commit(state, 'コース確定前の卒業論文の進捗を保存しました。', undefined, undefined, { thesis: status })
+            : commit(
               setThesisProgressForScope(state, catalog, state.selectedScopeId, { status }),
               '卒業論文の進捗を保存しました。'
             )
