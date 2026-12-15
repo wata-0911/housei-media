@@ -8,6 +8,7 @@ type Props = {
   catalog: PlannerCatalog;
   scopeId: string | null;
   japaneseCoursePending?: boolean;
+  japaneseCoursePendingStartsV6?: boolean;
   onJapaneseCoursePending?: () => void;
   profile: GraduationProfile;
   disabled: boolean;
@@ -15,10 +16,13 @@ type Props = {
   onProfileChange: (profile: GraduationProfile) => void;
 };
 
-export default function ProfileBasicSettings({ catalog, scopeId, japaneseCoursePending, onJapaneseCoursePending, profile, disabled, onScopeChange, onProfileChange }: Props) {
+export default function ProfileBasicSettings({ catalog, scopeId, japaneseCoursePending, japaneseCoursePendingStartsV6,
+  onJapaneseCoursePending, profile, disabled, onScopeChange, onProfileChange }: Props) {
   const [admissionYearDraft, setAdmissionYearDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const programs = selectablePrograms(catalog);
+  const canChooseJapaneseCoursePending = onJapaneseCoursePending && japaneseLiteratureScopes(catalog).length === 3;
+  const showJapaneseCoursePendingNote = canChooseJapaneseCoursePending && !japaneseCoursePending;
   const legacyCommon = catalog.programs.find(program => program.scopeId === scopeId && program.isCommon);
 
   const updateProfile = (next: GraduationProfile) => {
@@ -40,17 +44,35 @@ export default function ProfileBasicSettings({ catalog, scopeId, japaneseCourseP
     if (result !== false) setAdmissionYearDraft(null);
   };
 
+  const changeScope = (value: string) => {
+    if (value !== JAPANESE_COURSE_PENDING) {
+      onScopeChange(value || null);
+      return;
+    }
+    if (disabled || japaneseCoursePending) return;
+    if (admissionYearDraft !== null) {
+      setError('入学年度の入力を確認してから、所属を選び直してください。所属は変更していません。');
+      return;
+    }
+    onJapaneseCoursePending?.();
+  };
+
   return <section aria-labelledby="profile-basic-heading" className="bg-white border border-gray-200 p-5 sm:p-7">
     <h2 id="profile-basic-heading" className="text-xl text-[#002255]">基本情報</h2>
     <p className="mt-2 text-sm text-gray-600">所属と入学情報は、科目の区分表示・卒業要件・卒論手続の判定に共通して使用します。</p>
     <div className="mt-4 grid gap-4 sm:grid-cols-2">
       <label htmlFor="profile-program-scope" className="grid gap-1 text-sm">所属学科
-        <select id="profile-program-scope" aria-label="所属学科" value={japaneseCoursePending ? JAPANESE_COURSE_PENDING : legacyCommon ? '' : scopeId ?? ''} disabled={disabled} onChange={event => event.target.value === JAPANESE_COURSE_PENDING
-          ? onJapaneseCoursePending?.() : onScopeChange(event.target.value || null)} className="min-w-0 border border-gray-300 bg-white p-2 disabled:opacity-50">
+        {showJapaneseCoursePendingNote && <span id="profile-course-pending-note" className="text-gray-700">
+          「コース未選択」を選ぶとすぐ保存します。
+          {japaneseCoursePendingStartsV6 && '初回は移行前の原文を保持します。旧版では開けなくなります。'}
+        </span>}
+        <select id="profile-program-scope" aria-label="所属学科" aria-describedby={showJapaneseCoursePendingNote ? 'profile-course-pending-note' : undefined}
+          value={japaneseCoursePending ? JAPANESE_COURSE_PENDING : legacyCommon ? '' : scopeId ?? ''} disabled={disabled}
+          onChange={event => changeScope(event.target.value)} className="min-w-0 border border-gray-300 bg-white p-2 disabled:opacity-50">
           <option value="">所属を選択してください</option>
           {[...new Set(programs.map(program => program.faculty))].map(faculty => <optgroup key={faculty} label={faculty ?? '学部未設定'}>
             {programs.filter(program => program.faculty === faculty).map(program => <option key={program.scopeId} value={program.scopeId}>{program.displayName}</option>)}
-            {faculty === '文学部' && onJapaneseCoursePending && japaneseLiteratureScopes(catalog).length === 3
+            {faculty === '文学部' && canChooseJapaneseCoursePending
               && <option value={JAPANESE_COURSE_PENDING}>文学部 / 日本文学科 / コース未選択</option>}
           </optgroup>)}
         </select>

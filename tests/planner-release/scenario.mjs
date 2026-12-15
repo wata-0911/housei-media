@@ -172,10 +172,10 @@ const select = (frame, label, name, buffer) =>
   panel(frame).getByLabel(label, { exact: true }).setInputFiles({ name, mimeType: 'application/json', buffer });
 const readRaw = frame => frame.evaluate(() => window.testRaw());
 
-async function context(inject = '') {
+async function context(inject = '', touch = mode === 'ad' && width < 600) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, acceptDownloads: true,
     ignoreHTTPSErrors: true, serviceWorkers: 'block', reducedMotion: 'reduce',
-    ...(mode === 'ad' && width < 600 ? { hasTouch: true, isMobile: true } : {}) });
+    ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   await ctx.exposeBinding('stage73NoteGA', (_, event) => { gaAttempts.push(event); });
   await ctx.addInitScript({ content: `(${observeAnalytics})((${gaAddress}));` });
   ctx.on('request', request => {
@@ -216,11 +216,16 @@ async function context(inject = '') {
     const storage = window.localStorage;
     const { getItem, setItem, removeItem } = Storage.prototype;
     const reads = [], writes = [];
+    let failPlannerWrite = false;
+    window.testFailPlannerWrite = value => { failPlannerWrite = value; };
     Storage.prototype.getItem = function (key) {
       if (this === storage && keys.includes(key)) reads.push(key);
       return getItem.call(this, key);
     };
     Storage.prototype.setItem = function (key, value) {
+      if (this === storage && key === keys[0] && failPlannerWrite) {
+        throw new DOMException('synthetic quota', 'QuotaExceededError');
+      }
       if (this === storage && keys.includes(key)) writes.push(key);
       return setItem.call(this, key, value);
     };
@@ -347,6 +352,7 @@ try {
     else if (mode === 'ad') await runAd();
     else {
       await runCandidate();
+      if (profile === 'staging') await runImmediateJapanesePending();
       if (!cloudflare) {
         await runOrdinaryDevCarryForward();
         await runImportedDevCarryForward();
@@ -1219,6 +1225,103 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   assert.equal((await readRaw(frame)).raw[0], current.raw[0]);
   assert.deepEqual((await readRaw(frame)).writes, current.writes);
   log('v3 concurrent HOLD', { writeCount: 0, retainedDraft: true, childAUnchanged: true });
+}
+
+async function runImmediateJapanesePending() {
+  const ctx = await context('', width < 600);
+  const pending = 'japanese-literature-course-pending';
+  try {
+    const page = await open(ctx);
+    let frame = await workspace(page);
+    const showProfile = async () => {
+      await frame.locator('#profile-tab').click();
+      return frame.getByRole('combobox', { name: '所属学科' });
+    };
+    let scope = await showProfile();
+    const review = () => frame.getByRole('region', { name: '日本文学科の保存確認' });
+    const beforePending = await scope.locator('option').evaluateAll((options, pending) =>
+      options[options.findIndex(option => option.value === pending) - 1].value, pending);
+    assert.ok(beforePending);
+    const old = await commit(frame, await readRaw(frame), () => scope.selectOption(beforePending));
+    const year = frame.getByRole('spinbutton', { name: '入学年度' });
+    await year.fill('12');
+    await scope.selectOption(pending);
+    await frame.getByRole('alert').filter({ hasText: '所属は変更していません' }).waitFor();
+    assert.equal(await year.inputValue(), '12');
+    assert.deepEqual((await readRaw(frame)).raw, old.raw);
+    assert.deepEqual((await readRaw(frame)).writes, old.writes);
+    assert.equal(await scope.inputValue(), beforePending);
+
+    await page.reload();
+    frame = await workspace(page);
+    scope = await showProfile();
+    const note = frame.locator('#profile-course-pending-note');
+    assert.match(await note.innerText(), /すぐ保存.*旧版では開けなくなります/s);
+    assert.equal(await scope.getAttribute('aria-describedby'), 'profile-course-pending-note');
+    const prior = await readRaw(frame);
+    const peer = await workspace(await open(ctx));
+    await peer.evaluate(() => window.holdTestLock());
+    if (width < 600) {
+      await scope.selectOption(pending);
+    } else {
+      await scope.press('ArrowDown');
+    }
+    await frame.locator('#profile-program-scope:disabled').waitFor();
+    assert.deepEqual((await readRaw(frame)).raw, prior.raw);
+    await scope.dispatchEvent('change');
+    await peer.evaluate(() => window.releaseTestLock());
+    const migrated = await commit(frame, prior, () => {});
+    assert.equal(parsed(migrated).version, 6);
+    assert.equal(parsed(migrated).japaneseLiterature.priorAuthority, old.raw[0]);
+    assert.equal(parsed(migrated).japaneseLiterature.pending, true);
+    assert.equal(await review().count(), 0);
+    await scope.selectOption(pending);
+    await frame.evaluate(name => navigator.locks.request(name, () => {}), lock);
+    assert.deepEqual((await readRaw(frame)).writes, migrated.writes);
+
+    await page.reload();
+    frame = await workspace(page);
+    scope = await showProfile();
+    assert.equal(await scope.inputValue(), pending);
+    const thesis = await commit(frame, await readRaw(frame), () => frame.getByRole('radio', { name: '執筆中' }).check());
+    const selected = await commit(frame, thesis, () => scope.selectOption(beforePending));
+    assert.doesNotMatch(await frame.locator('#profile-course-pending-note').innerText(), /初回|旧版/);
+    await frame.getByRole('button', { name: 'コース確定前の卒論記録を適用' }).click();
+    await review().getByRole('button', { name: '取り消す' }).click();
+    assert.deepEqual((await readRaw(frame)).raw, selected.raw);
+    assert.deepEqual((await readRaw(frame)).writes, selected.writes);
+
+    await frame.evaluate(() => window.testFailPlannerWrite(true));
+    await scope.selectOption(pending);
+    await frame.getByRole('alert').filter({ hasText: 'synthetic quota' }).waitFor();
+    assert.equal(await scope.inputValue(), beforePending);
+    assert.deepEqual((await readRaw(frame)).raw, selected.raw);
+    assert.deepEqual((await readRaw(frame)).writes, selected.writes);
+    await frame.evaluate(() => window.testFailPlannerWrite(false));
+    const reselected = await commit(frame, selected, () => scope.selectOption(pending));
+    assert.equal(parsed(reselected).japaneseLiterature.priorAuthority, old.raw[0]);
+    assert.equal(parsed(reselected).japaneseLiterature.unassignedThesis, 'in_progress');
+
+    await frame.locator('#annual-tab').click();
+    const backup = await downloadBackup(page, frame);
+    assert.equal(JSON.parse(backup).envelope, reselected.raw[0]);
+    scope = await showProfile();
+    const altered = await commit(frame, reselected, () => scope.selectOption(beforePending));
+    await frame.locator('#annual-tab').click();
+    const proof = await prepare(page, frame, backup);
+    assert.equal(JSON.parse(proof).a, altered.raw[0]);
+    assert.equal(await action(frame, '移行・復元を確定').isDisabled(), true);
+    await verify(frame, proof);
+    assert.deepEqual((await readRaw(frame)).writes, altered.writes);
+    await panel(frame).getByRole('checkbox').check();
+    const restored = await commit(frame, altered, () => action(frame, '移行・復元を確定').click());
+    assert.deepEqual(parsed(restored).japaneseLiterature, parsed(reselected).japaneseLiterature);
+    assert.equal(await (await showProfile()).inputValue(), pending);
+    log('immediate Japanese pending save', { width, firstMigration: true, oldRawPreserved: true,
+      duplicateWrites: 0, noWriteOnInvalidDraftOrQuota: true, thesisCancelAndProtectedRestore: true });
+  } finally {
+    await ctx.close();
+  }
 }
 
 async function uploadGrade(frame, data) {

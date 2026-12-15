@@ -8,6 +8,7 @@ type Props = {
   catalog: PlannerCatalog;
   scopeId: string | null;
   japaneseCoursePending?: boolean;
+  japaneseCoursePendingStartsV6?: boolean;
   unassignedThesis?: ThesisProgress['status'] | null;
   onJapaneseCoursePending?: () => void;
   onApplyUnassignedThesis?: () => void;
@@ -23,7 +24,10 @@ type Props = {
 
 export default function PlannerProfileTab(props: Props) {
   return <div className="space-y-6">
-    <ProfileBasicSettings catalog={props.catalog} scopeId={props.scopeId} japaneseCoursePending={props.japaneseCoursePending} onJapaneseCoursePending={props.onJapaneseCoursePending} profile={props.profile} disabled={props.disabled} onScopeChange={props.onScopeChange} onProfileChange={props.onProfileChange} />
+    <ProfileBasicSettings catalog={props.catalog} scopeId={props.scopeId}
+      japaneseCoursePending={props.japaneseCoursePending} japaneseCoursePendingStartsV6={props.japaneseCoursePendingStartsV6}
+      onJapaneseCoursePending={props.onJapaneseCoursePending} profile={props.profile} disabled={props.disabled}
+      onScopeChange={props.onScopeChange} onProfileChange={props.onProfileChange} />
     <ProgramSettings
       catalog={props.catalog}
       scopeId={props.scopeId}

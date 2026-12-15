@@ -354,13 +354,28 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
     } finally { writePending.current = false; setSaving(false); }
   }
 
-  function changeJapaneseAffiliation(affiliation: string | null, pending = false) {
-    if (pending) {
-      setJapaneseReview({ raw: loaded.raw, generation: documentGeneration, edit: { affiliation: null, pending: true, applyThesis: false },
-        description: japanese ? '日本文学科のコースを未選択に戻します。各コースの卒論記録は保持します。'
-          : '保存形式を更新し、移行前の原文を保持します。従来版ではこの新版形式を開けません。' });
+  function selectJapaneseCoursePending() {
+    if (!authority || japanesePending || loaded.error || writePending.current) return;
+    const latest = authority.view();
+    if (latest.japaneseLiterature?.pending) return;
+    if (latest.raw !== loaded.raw || latest.error) {
+      setSaveError('保存状態が変わりました。表示を確認してから、もう一度選択してください。');
       return;
     }
+    const draft = readGradeDraft();
+    const draftMessage = '成績取込の下書きを確認してから、もう一度選択してください。所属は変更していません。';
+    if (draft.present) {
+      setSaveError(draftMessage);
+      return;
+    }
+    setJapaneseReview(null);
+    return commit(state, '日本文学科のコース未選択を保存しました。', () => {
+      const current = readGradeDraft();
+      if (current.present || current.revision !== draft.revision) throw new Error(draftMessage);
+    }, undefined, { affiliation: null, pending: true, applyThesis: false });
+  }
+
+  function changeJapaneseAffiliation(affiliation: string | null) {
     setJapaneseReview(null);
     return commit(stateForScopeChange(state, catalog, affiliation), '所属を保存しました。卒業論文の進捗は各コースに保持します。', undefined, undefined,
       japanese ? { affiliation, pending: false, applyThesis: false } : undefined);
@@ -832,8 +847,9 @@ export default function PlannerPage({ authority }: { authority?: SameOriginAutho
           profile={state.graduationProfile}
           thesis={japanesePending ? { selection: 'selected', status: japanese?.unassignedThesis ?? 'not_started' } : thesisProgress}
           japaneseCoursePending={japanesePending}
+          japaneseCoursePendingStartsV6={japanese === undefined}
           unassignedThesis={japanese?.unassignedThesis}
-          onJapaneseCoursePending={authority ? () => changeJapaneseAffiliation(null, true) : undefined}
+          onJapaneseCoursePending={authority ? selectJapaneseCoursePending : undefined}
           onApplyUnassignedThesis={applyUnassignedThesis}
           disabled={loaded.error !== null || saving}
           recognitionWarning={loaded.recognitionWarning}

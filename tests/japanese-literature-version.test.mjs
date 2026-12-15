@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ProfileBasicSettings from '../src/components/planner/profile/ProfileBasicSettings.tsx';
 import { openSameOriginAuthority, SAME_ORIGIN_AUTHORITY as A } from '../src/planner/candidate2026/sameOriginAuthority.ts';
 import { STORAGE_KEY as P, BACKUP_KEY as R, initialState } from '../src/planner/backup/storage.ts';
 import { createPlannerBackup } from '../src/planner/backup/plannerBackup.ts';
@@ -84,6 +87,46 @@ test('v6 migration from protected legacy P/R retains exact originals and require
   await assert.rejects(port.save(migrated.raw, stateForScopeChange(migrated.state, catalog, scopes[0]), confirmed));
   assert.equal(f.writes.length, 2);
   assert.deepEqual((await f.open().refresh()).japaneseLiterature, migrated.japaneseLiterature);
+});
+
+test('the pending choice explains immediate saving before the first migration', () => {
+  const props = {
+    catalog, scopeId: scopes[0], profile: initialState().graduationProfile, disabled: false,
+    onScopeChange() {}, onProfileChange() {}, onJapaneseCoursePending() {},
+  };
+  const render = extra => renderToStaticMarkup(createElement(ProfileBasicSettings, { ...props, ...extra }));
+  const first = render({ japaneseCoursePendingStartsV6: true });
+  const existing = render({ japaneseCoursePendingStartsV6: false });
+  const note = 'コース未選択」を選ぶとすぐ保存します。';
+  const prior = '初回は移行前の原文を保持します。旧版では開けなくなります。';
+  assert.ok(first.indexOf(note) >= 0 && first.indexOf(note) < first.indexOf('<select'));
+  assert.match(first, /aria-describedby="profile-course-pending-note"/);
+  assert.ok(first.includes(prior));
+  assert.ok(existing.includes(note) && !existing.includes(prior));
+  assert.ok(!render({ onJapaneseCoursePending: undefined }).includes(note));
+});
+
+test('two immediate requests from the same rendered raw allow one write and retain v6 originals on reselection', async () => {
+  const f = storeFixture();
+  const port = f.open();
+  const first = await port.save(null, stateForScopeChange(initialState(), catalog, scopes[0]), confirmed);
+  const peer = f.open();
+  const results = await Promise.allSettled([
+    port.changeJapaneseLiterature(first.raw, pending, confirmed),
+    peer.changeJapaneseLiterature(first.raw, pending, confirmed),
+  ]);
+  assert.deepEqual(results.map(r => r.status), ['fulfilled', 'rejected']);
+  const migrated = results[0].value;
+  await assert.rejects(port.changeJapaneseLiterature(first.raw, pending, confirmed), /停止/);
+  assert.equal(f.writes.length, 2);
+  const thesis = await port.changeJapaneseLiterature(migrated.raw, { thesis: 'in_progress' }, confirmed);
+  const selected = await port.changeJapaneseLiterature(thesis.raw, select(scopes[0]), confirmed);
+  const reselected = await port.changeJapaneseLiterature(selected.raw, pending, confirmed);
+  for (const view of [migrated, thesis, selected, reselected]) {
+    assert.equal(JSON.parse(view.raw).japaneseLiterature.priorAuthority, first.raw);
+  }
+  assert.deepEqual(reselected.japaneseLiterature, { pending: true, unassignedThesis: 'in_progress' });
+  assert.equal(f.writes.length, 5);
 });
 
 test('all three course transitions retain separate progress and resolve unassigned thesis only when confirmed', async () => {
