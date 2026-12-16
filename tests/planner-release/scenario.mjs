@@ -1283,7 +1283,24 @@ async function runImmediateJapanesePending() {
     frame = await workspace(page);
     scope = await showProfile();
     assert.equal(await scope.inputValue(), pending);
-    const thesis = await commit(frame, await readRaw(frame), () => frame.getByRole('radio', { name: '執筆中' }).check());
+    // The controlled radio reflects the committed authority, not an optimistic click.
+    // A check() would assert checked before the asynchronous save can acknowledge it.
+    const thesisRadio = frame.getByRole('radio', { name: '執筆中' });
+    const beforeThesis = await readRaw(frame);
+    assert.equal(await thesisRadio.isChecked(), false);
+    assert.equal(parsed(beforeThesis).japaneseLiterature.unassignedThesis, null);
+    const thesis = await commit(frame, beforeThesis, () => thesisRadio.click());
+    const beforeThesisEnvelope = parsed(beforeThesis);
+    const thesisEnvelope = parsed(thesis);
+    assert.deepEqual(thesisEnvelope, {
+      ...beforeThesisEnvelope,
+      generation: thesisEnvelope.generation,
+      japaneseLiterature: { ...beforeThesisEnvelope.japaneseLiterature, unassignedThesis: 'in_progress' },
+    });
+    await thesisRadio.and(frame.locator(':checked')).waitFor();
+    const acknowledged = await readRaw(frame);
+    assert.deepEqual(acknowledged.raw, thesis.raw);
+    assert.deepEqual(acknowledged.writes, thesis.writes);
     const selected = await commit(frame, thesis, () => scope.selectOption(beforePending));
     assert.doesNotMatch(await frame.locator('#profile-course-pending-note').innerText(), /初回|旧版/);
     await frame.getByRole('button', { name: 'コース確定前の卒論記録を適用' }).click();
