@@ -1,15 +1,11 @@
 import type {
     MediaSharePresentationGroup,
+    MediaShareTemplate,
 } from '../progress/mediaSchooling';
-
-import type { PreparedPng } from './pngExport';
-
-export type PreparedMediaPng = PreparedPng;
 
 export type { ShareResult } from './pngExport';
 
 export {
-    currentPng as currentMediaPng,
     preparePngData as prepareMediaPngData,
     sharePngFile as shareMediaPng,
     shareResultMessage,
@@ -18,11 +14,13 @@ export {
 export function mediaPngKey(
     presentation: MediaSharePresentationGroup[],
     comment: string,
-    date: string
+    date: string,
+    template: MediaShareTemplate,
 ): string {
     return JSON.stringify([
         presentation,
-        comment.trim(),
+        comment,
         date,
+        template,
     ]);
 }

@@ -1099,7 +1099,40 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   await frame.getByRole('button', { name: '全科目を共有' }).click();
   const dialog = frame.getByRole('dialog', { name: 'メディア進捗を共有' });
   await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
-  await dialog.getByText('PNGを生成しました。共有・保存ボタンから保存できます。', { exact: true }).waitFor();
+  await dialog.getByText('PNGを生成しました。', { exact: true }).waitFor();
+  const mediaPreview = dialog.getByRole('img', { name: '生成されたメディア進捗画像' });
+  const mediaShare = dialog.getByRole('button', { name: '共有・保存', exact: true });
+  assert.equal(await dialog.locator('a[download]').count(), 0);
+  assert.equal(await dialog.getByText(/右クリック/).count(), 1);
+  await frame.locator('body').evaluate(() => {
+    window.mediaFixture = { supported: false, activation: [], files: [] };
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => window.mediaFixture.supported });
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async ({ files }) => {
+      window.mediaFixture.activation.push(navigator.userActivation.isActive);
+      window.mediaFixture.files.push(...files);
+    } });
+  });
+  await mediaShare.click();
+  await dialog.getByText('このブラウザでは画像を共有できません。').waitFor();
+  await mediaPreview.waitFor();
+  await frame.locator('body').evaluate(() => { window.mediaFixture.supported = true; });
+  await mediaShare.click();
+  await dialog.getByText(/共有操作が終了しました/).waitFor();
+  const result = await mediaPreview.evaluate(async img => {
+    await img.decode();
+    const files = window.mediaFixture.files;
+    const bytes = new Uint8Array(await files[0].arrayBuffer());
+    const preview = atob(img.src.split(',')[1]);
+    return { count: files.length, activation: window.mediaFixture.activation,
+      matches: bytes.length === preview.length && bytes.every((byte, index) => byte === preview.charCodeAt(index)),
+      name: files[0].name, type: files[0].type, width: img.naturalWidth, height: img.naturalHeight };
+  });
+  assert.deepEqual(result.activation, [true]);
+  assert.equal(result.count, 1);
+  assert.equal(result.matches, true);
+  assert.equal(result.name, 'メディアスクーリング進捗.png');
+  assert.equal(result.type, 'image/png');
+  assert.ok(result.width > 0 && result.height > 0);
   await shot('media-share');
   assert.ok(await dialog.getByText(/合成構成不明メディア/).count() > 0);
   await dialog.getByRole('button', { name: '共有モーダルを閉じる' }).click();
