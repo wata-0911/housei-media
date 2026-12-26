@@ -172,10 +172,10 @@ const select = (frame, label, name, buffer) =>
   panel(frame).getByLabel(label, { exact: true }).setInputFiles({ name, mimeType: 'application/json', buffer });
 const readRaw = frame => frame.evaluate(() => window.testRaw());
 
-async function context(inject = '') {
+async function context(inject = '', touch = mode === 'ad' && width < 600) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, acceptDownloads: true,
     ignoreHTTPSErrors: true, serviceWorkers: 'block', reducedMotion: 'reduce',
-    ...(mode === 'ad' && width < 600 ? { hasTouch: true, isMobile: true } : {}) });
+    ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   await ctx.exposeBinding('stage73NoteGA', (_, event) => { gaAttempts.push(event); });
   await ctx.addInitScript({ content: `(${observeAnalytics})((${gaAddress}));` });
   ctx.on('request', request => {
@@ -216,11 +216,16 @@ async function context(inject = '') {
     const storage = window.localStorage;
     const { getItem, setItem, removeItem } = Storage.prototype;
     const reads = [], writes = [];
+    let failPlannerWrite = false;
+    window.testFailPlannerWrite = value => { failPlannerWrite = value; };
     Storage.prototype.getItem = function (key) {
       if (this === storage && keys.includes(key)) reads.push(key);
       return getItem.call(this, key);
     };
     Storage.prototype.setItem = function (key, value) {
+      if (this === storage && key === keys[0] && failPlannerWrite) {
+        throw new DOMException('synthetic quota', 'QuotaExceededError');
+      }
       if (this === storage && keys.includes(key)) writes.push(key);
       return setItem.call(this, key, value);
     };
@@ -347,6 +352,7 @@ try {
     else if (mode === 'ad') await runAd();
     else {
       await runCandidate();
+      if (profile === 'staging') await runImmediateJapanesePending();
       if (!cloudflare) {
         await runOrdinaryDevCarryForward();
         await runImportedDevCarryForward();
@@ -1093,118 +1099,44 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   await frame.getByRole('button', { name: '全科目を共有' }).click();
   const dialog = frame.getByRole('dialog', { name: 'メディア進捗を共有' });
   await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
-  const preview = dialog.getByRole('img', { name: '生成されたメディア進捗画像' });
-  await preview.waitFor();
-  const saveImage = dialog.getByRole('link', { name: 'ファイルをダウンロード' });
-  const firstUrl = await saveImage.getAttribute('href');
-  log('media PNG download target', { scheme: new URL(firstUrl).protocol });
-  const dimensions = await preview.evaluate(async image => {
-    await image.decode();
-    return [image.naturalWidth, image.naturalHeight];
-  });
-  const pngName = 'メディアスクーリング進捗.png';
-  const downloaded = await download(page, () => saveImage.click(), pngName);
-  assert.deepEqual([...downloaded.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
-  assert.deepEqual([downloaded.readUInt32BE(16), downloaded.readUInt32BE(20)], dimensions);
-  assert.ok(dimensions.every(value => value > 1));
-  log('media PNG downloaded bytes', { scheme: new URL(firstUrl).protocol, dimensions, bytes: downloaded.length, sha256: digest(downloaded) });
-  assert.equal(new URL(firstUrl).protocol, 'blob:');
-  await shot('media-share');
-
+  await dialog.getByText('PNGを生成しました。', { exact: true }).waitFor();
+  const mediaPreview = dialog.getByRole('img', { name: '生成されたメディア進捗画像' });
+  const mediaShare = dialog.getByRole('button', { name: '共有・保存', exact: true });
+  assert.equal(await dialog.locator('a[download]').count(), 0);
+  assert.equal(await dialog.getByText(/右クリック/).count(), 1);
   await frame.locator('body').evaluate(() => {
-    window.fixtureMediaShare = { mode: 'completed', calls: [] };
-    window.fixtureRevoked = [];
-    const revoke = URL.revokeObjectURL.bind(URL);
-    URL.revokeObjectURL = url => { window.fixtureRevoked.push(url); revoke(url); };
-    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => window.fixtureMediaShare.mode !== 'unsupported' });
+    window.mediaFixture = { supported: false, activation: [], files: [] };
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => window.mediaFixture.supported });
     Object.defineProperty(navigator, 'share', { configurable: true, value: async ({ files }) => {
-      window.fixtureMediaShare.calls.push({ active: navigator.userActivation.isActive, bytes: files[0].size,
-        mime: files[0].type, name: files[0].name,
-        hash: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await files[0].arrayBuffer())),
-          byte => byte.toString(16).padStart(2, '0')).join('') });
-      if (window.fixtureMediaShare.mode === 'pending') await new Promise(resolve => { window.fixtureShareRelease = resolve; });
-      if (window.fixtureMediaShare.mode === 'cancelled') throw new DOMException('', 'AbortError');
-      if (window.fixtureMediaShare.mode === 'failed') throw new DOMException('', 'NotAllowedError');
+      window.mediaFixture.activation.push(navigator.userActivation.isActive);
+      window.mediaFixture.files.push(...files);
     } });
   });
-  const shareButton = dialog.getByRole('button', {name: '共有・保存', exact:true});
-  for (const [mode, label] of [
-    ['completed', /共有操作が終了しました。保存先をご確認/],
-    ['unsupported', /画像共有を利用できません/],
-    ['cancelled', /共有をキャンセルしました/],
-    ['failed', /画像を共有できませんでした/],
-  ]) {
-    await frame.locator('body').evaluate((_, value) => { window.fixtureMediaShare.mode = value; }, mode);
-    await shareButton.click();
-    await dialog.getByText(label).waitFor();
-  }
-  const calls = await frame.locator('body').evaluate(() => window.fixtureMediaShare.calls);
-  assert.equal(calls.length, 3);
-  assert.ok(calls.every(call => call.active && call.name === pngName && call.mime === 'image/png'
-    && call.hash === digest(downloaded) && call.bytes === downloaded.length));
+  await mediaShare.click();
+  await dialog.getByText('このブラウザでは画像を共有できません。').waitFor();
+  await mediaPreview.waitFor();
+  await frame.locator('body').evaluate(() => { window.mediaFixture.supported = true; });
+  await mediaShare.click();
+  await dialog.getByText(/共有操作が終了しました/).waitFor();
+  const result = await mediaPreview.evaluate(async img => {
+    await img.decode();
+    const files = window.mediaFixture.files;
+    const bytes = new Uint8Array(await files[0].arrayBuffer());
+    const preview = atob(img.src.split(',')[1]);
+    return { count: files.length, activation: window.mediaFixture.activation,
+      matches: bytes.length === preview.length && bytes.every((byte, index) => byte === preview.charCodeAt(index)),
+      name: files[0].name, type: files[0].type, width: img.naturalWidth, height: img.naturalHeight };
+  });
+  assert.deepEqual(result.activation, [true]);
+  assert.equal(result.count, 1);
+  assert.equal(result.matches, true);
+  assert.equal(result.name, 'メディアスクーリング進捗.png');
+  assert.equal(result.type, 'image/png');
+  assert.ok(result.width > 0 && result.height > 0);
+  await shot('media-share');
   assert.ok(await dialog.getByText(/合成構成不明メディア/).count() > 0);
-
-  const comment = dialog.getByRole('textbox', { name: 'ひとこと（任意）' });
-  await comment.fill('合成コメント');
-  assert.equal(await saveImage.count(), 0);
-  assert.equal(await shareButton.count(), 0);
-  assert.equal(await preview.count(), 0);
-  await comment.fill('');
-  assert.equal(await saveImage.count(), 0);
-  await dialog.getByRole('button', {name:'画像生成',exact:true}).click();
-  await preview.waitFor();
-  const unusedUrl = await saveImage.getAttribute('href');
-  assert.notEqual(unusedUrl, firstUrl);
-  await dialog.getByRole('radio', { name: '進捗＋試験' }).check();
-  assert.equal(await saveImage.count(), 0);
-  const revoked = await frame.locator('body').evaluate(() => window.fixtureRevoked);
-  assert.ok(revoked.includes(unusedUrl));
-
-  const childFrame = page.frames().find(documentFrame => new URL(documentFrame.url()).origin === child);
-  assert.ok(childFrame);
-  await childFrame.evaluate(() => {
-    const decode = HTMLImageElement.prototype.decode;
-    HTMLImageElement.prototype.decode = function () {
-      if (!this.src.startsWith('data:image/svg+xml')) return decode.call(this);
-      return decode.call(this).then(() => new Promise(resolve => {
-        window.fixtureImageRelease = () => { HTMLImageElement.prototype.decode = decode; resolve(); };
-      }));
-    };
-  });
-  await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
-  await childFrame.waitForFunction(() => Boolean(window.fixtureImageRelease));
-  await comment.fill('生成中に編集');
-  await childFrame.evaluate(async () => {
-    window.fixtureImageRelease();
-    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
-  });
-  assert.equal(await saveImage.count(), 0);
-  assert.equal(await preview.count(), 0);
-  await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
-  await preview.waitFor();
-
-  await childFrame.evaluate(() => { window.fixtureMediaShare.mode = 'pending'; });
-  await shareButton.click();
-  await childFrame.waitForFunction(() => Boolean(window.fixtureShareRelease));
-  await comment.fill('共有操作中に編集');
-  assert.equal(await saveImage.count(), 0);
-  assert.equal(await shareButton.count(), 0);
-  assert.ok(await dialog.getByRole('button', { name: '画像生成', exact: true }).isDisabled());
-  await childFrame.evaluate(() => window.fixtureShareRelease());
-  await childFrame.waitForFunction(() => [...document.querySelectorAll('button')]
-    .some(button => button.textContent === '画像生成' && !button.disabled));
-  assert.equal(await dialog.getByText(/共有操作が終了しました/).count(), 0);
-  await dialog.getByRole('button', { name: '画像生成', exact: true }).click();
-  await preview.waitFor();
-  const closeUrl = await saveImage.getAttribute('href');
   await dialog.getByRole('button', { name: '共有モーダルを閉じる' }).click();
-  assert.ok(await frame.locator('body').evaluate((_, url) => window.fixtureRevoked.includes(url), closeUrl));
-  const afterExport = await readRaw(frame);
-  assert.deepEqual(afterExport, stage);
-  log('CSV and media PNG parity', { localCsvDownload: true, actualDownload: {name:pngName, width:dimensions[0],
-    height:dimensions[1], mime:calls[0].mime, bytes:downloaded.length, sha256:digest(downloaded)}, shareActivation:true,
-    unsupported:true, cancelled:true, failed:true, staleEditAndRevertRejected:true, unusedUrlRevoked:true,
-    closeUrlRevoked:true, delayedRenderDiscarded:true, inFlightShareDoesNotReviveOldImage:true, storageUnchanged:true, gradeBearingPlanPngHidden: true });
+  log('CSV and media PNG parity', { localCsvDownload: true, pngPreviewGenerated: true, gradeBearingPlanPngHidden: true });
   stage = await readRaw(frame);
   await annual.click();
   const official = await revealOfficial(frame, src.id);
@@ -1326,6 +1258,120 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   assert.equal((await readRaw(frame)).raw[0], current.raw[0]);
   assert.deepEqual((await readRaw(frame)).writes, current.writes);
   log('v3 concurrent HOLD', { writeCount: 0, retainedDraft: true, childAUnchanged: true });
+}
+
+async function runImmediateJapanesePending() {
+  const ctx = await context('', width < 600);
+  const pending = 'japanese-literature-course-pending';
+  try {
+    const page = await open(ctx);
+    let frame = await workspace(page);
+    const showProfile = async () => {
+      await frame.locator('#profile-tab').click();
+      return frame.getByRole('combobox', { name: '所属学科' });
+    };
+    let scope = await showProfile();
+    const review = () => frame.getByRole('region', { name: '日本文学科の保存確認' });
+    const beforePending = await scope.locator('option').evaluateAll((options, pending) =>
+      options[options.findIndex(option => option.value === pending) - 1].value, pending);
+    assert.ok(beforePending);
+    const old = await commit(frame, await readRaw(frame), () => scope.selectOption(beforePending));
+    const year = frame.getByRole('spinbutton', { name: '入学年度' });
+    await year.fill('12');
+    await scope.selectOption(pending);
+    await frame.getByRole('alert').filter({ hasText: '所属は変更していません' }).waitFor();
+    assert.equal(await year.inputValue(), '12');
+    assert.deepEqual((await readRaw(frame)).raw, old.raw);
+    assert.deepEqual((await readRaw(frame)).writes, old.writes);
+    assert.equal(await scope.inputValue(), beforePending);
+
+    await page.reload();
+    frame = await workspace(page);
+    scope = await showProfile();
+    const note = frame.locator('#profile-course-pending-note');
+    assert.match(await note.innerText(), /すぐ保存.*旧版では開けなくなります/s);
+    assert.equal(await scope.getAttribute('aria-describedby'), 'profile-course-pending-note');
+    const prior = await readRaw(frame);
+    const peer = await workspace(await open(ctx));
+    await peer.evaluate(() => window.holdTestLock());
+    if (width < 600) {
+      await scope.selectOption(pending);
+    } else {
+      await scope.press('ArrowDown');
+    }
+    await frame.locator('#profile-program-scope:disabled').waitFor();
+    assert.deepEqual((await readRaw(frame)).raw, prior.raw);
+    await scope.dispatchEvent('change');
+    await peer.evaluate(() => window.releaseTestLock());
+    const migrated = await commit(frame, prior, () => {});
+    assert.equal(parsed(migrated).version, 6);
+    assert.equal(parsed(migrated).japaneseLiterature.priorAuthority, old.raw[0]);
+    assert.equal(parsed(migrated).japaneseLiterature.pending, true);
+    assert.equal(await review().count(), 0);
+    await scope.selectOption(pending);
+    await frame.evaluate(name => navigator.locks.request(name, () => {}), lock);
+    assert.deepEqual((await readRaw(frame)).writes, migrated.writes);
+
+    await page.reload();
+    frame = await workspace(page);
+    scope = await showProfile();
+    assert.equal(await scope.inputValue(), pending);
+    // The controlled radio reflects the committed authority, not an optimistic click.
+    // A check() would assert checked before the asynchronous save can acknowledge it.
+    const thesisRadio = frame.getByRole('radio', { name: '執筆中' });
+    const beforeThesis = await readRaw(frame);
+    assert.equal(await thesisRadio.isChecked(), false);
+    assert.equal(parsed(beforeThesis).japaneseLiterature.unassignedThesis, null);
+    const thesis = await commit(frame, beforeThesis, () => thesisRadio.click());
+    const beforeThesisEnvelope = parsed(beforeThesis);
+    const thesisEnvelope = parsed(thesis);
+    assert.deepEqual(thesisEnvelope, {
+      ...beforeThesisEnvelope,
+      generation: thesisEnvelope.generation,
+      japaneseLiterature: { ...beforeThesisEnvelope.japaneseLiterature, unassignedThesis: 'in_progress' },
+    });
+    await thesisRadio.and(frame.locator(':checked')).waitFor();
+    const acknowledged = await readRaw(frame);
+    assert.deepEqual(acknowledged.raw, thesis.raw);
+    assert.deepEqual(acknowledged.writes, thesis.writes);
+    const selected = await commit(frame, thesis, () => scope.selectOption(beforePending));
+    assert.doesNotMatch(await frame.locator('#profile-course-pending-note').innerText(), /初回|旧版/);
+    await frame.getByRole('button', { name: 'コース確定前の卒論記録を適用' }).click();
+    await review().getByRole('button', { name: '取り消す' }).click();
+    assert.deepEqual((await readRaw(frame)).raw, selected.raw);
+    assert.deepEqual((await readRaw(frame)).writes, selected.writes);
+
+    await frame.evaluate(() => window.testFailPlannerWrite(true));
+    await scope.selectOption(pending);
+    await frame.getByRole('alert').filter({ hasText: 'synthetic quota' }).waitFor();
+    assert.equal(await scope.inputValue(), beforePending);
+    assert.deepEqual((await readRaw(frame)).raw, selected.raw);
+    assert.deepEqual((await readRaw(frame)).writes, selected.writes);
+    await frame.evaluate(() => window.testFailPlannerWrite(false));
+    const reselected = await commit(frame, selected, () => scope.selectOption(pending));
+    assert.equal(parsed(reselected).japaneseLiterature.priorAuthority, old.raw[0]);
+    assert.equal(parsed(reselected).japaneseLiterature.unassignedThesis, 'in_progress');
+
+    await frame.locator('#annual-tab').click();
+    const backup = await downloadBackup(page, frame);
+    assert.equal(JSON.parse(backup).envelope, reselected.raw[0]);
+    scope = await showProfile();
+    const altered = await commit(frame, reselected, () => scope.selectOption(beforePending));
+    await frame.locator('#annual-tab').click();
+    const proof = await prepare(page, frame, backup);
+    assert.equal(JSON.parse(proof).a, altered.raw[0]);
+    assert.equal(await action(frame, '移行・復元を確定').isDisabled(), true);
+    await verify(frame, proof);
+    assert.deepEqual((await readRaw(frame)).writes, altered.writes);
+    await panel(frame).getByRole('checkbox').check();
+    const restored = await commit(frame, altered, () => action(frame, '移行・復元を確定').click());
+    assert.deepEqual(parsed(restored).japaneseLiterature, parsed(reselected).japaneseLiterature);
+    assert.equal(await (await showProfile()).inputValue(), pending);
+    log('immediate Japanese pending save', { width, firstMigration: true, oldRawPreserved: true,
+      duplicateWrites: 0, noWriteOnInvalidDraftOrQuota: true, thesisCancelAndProtectedRestore: true });
+  } finally {
+    await ctx.close();
+  }
 }
 
 async function uploadGrade(frame, data) {

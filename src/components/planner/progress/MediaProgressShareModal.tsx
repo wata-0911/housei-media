@@ -1,10 +1,9 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { toPng } from 'html-to-image';
 import { mediaShareIntentUrl, mediaSharePost, mediaSharePresentation } from '../../../planner/progress/mediaSchooling';
 import type { MediaSharePresentationGroup, MediaShareGroup, MediaShareTemplate } from '../../../planner/progress/mediaSchooling';
 import {
   mediaPngKey,
-  createMediaPngDownload,
   prepareMediaPngData,
   shareMediaPng,
   shareResultMessage,
@@ -42,66 +41,83 @@ function ProgressGroups({ groups }: { groups: MediaSharePresentationGroup[] }) {
   </section>)}</div>;
 }
 
-type Download = ReturnType<typeof createMediaPngDownload>;
-type Image = { dataUrl: string; file: File; download: Download | null };
+type Image = { dataUrl: string; file: File };
+type ImageWork = { generating: boolean; image: Image | null };
 
-function MediaImageActions({ cardRef, sharing, share }: {
-  cardRef: RefObject<HTMLDivElement | null>;
-  sharing: boolean;
-  share: (file: File) => ReturnType<typeof shareMediaPng> | undefined;
-}) {
-  const work = useRef<{ mounted: boolean; generating: boolean; image: Image | null }>({
-    mounted: false, generating: false, image: null,
-  });
+// A native share can still be pending after the modal has closed.
+let mediaSharePending = false;
+
+function MediaImageActions({ cardRef }: { cardRef: RefObject<HTMLDivElement | null> }) {
+  const work = useRef<ImageWork | null>(null);
   const [image, setImage] = useState<Image | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [message, setMessage] = useState('');
 
   useLayoutEffect(() => {
-    const lifetime = work.current;
-    lifetime.mounted = true;
+    function invalidate() {
+      work.current = { generating: false, image: null };
+      setImage(null);
+      setGenerating(false);
+      setSharing(false);
+      setMessage('');
+    }
+    work.current = { generating: false, image: null };
+    window.addEventListener('pagehide', invalidate);
     return () => {
-      lifetime.mounted = false;
-      lifetime.image?.download?.dispose();
-      lifetime.image = null;
+      window.removeEventListener('pagehide', invalidate);
+      work.current = null;
     };
   }, []);
 
   async function generate() {
-    const card = cardRef.current;
     const lifetime = work.current;
-    if (!card || sharing || lifetime.generating) return;
+    const card = cardRef.current;
+    if (!lifetime || !card || lifetime.generating) return;
+    if (mediaSharePending) {
+      setMessage('共有操作が終了してから画像を生成してください。');
+      return;
+    }
+
     lifetime.generating = true;
-    lifetime.image?.download?.dispose();
     lifetime.image = null;
     setImage(null);
     setGenerating(true);
     setMessage('画像を準備しています…');
-
     try {
       const { dataUrl, blob } = await prepareMediaPngData(card, toPng);
-      if (!lifetime.mounted) return;
-      const file = createPngFile(blob, 'メディアスクーリング進捗.png');
-      let download: Download | null = null;
-      try { download = createMediaPngDownload(file); } catch { /* The preview and file sharing can still work. */ }
-      const next = { dataUrl, file, download };
+      if (work.current !== lifetime) return;
+      const next = { dataUrl, file: createPngFile(blob, 'メディアスクーリング進捗.png') };
       lifetime.image = next;
       setImage(next);
-      setMessage(download ? 'PNGを生成しました。' : 'ダウンロードを準備できませんでした。共有・保存または画像の長押しをお試しください。');
+      setMessage('PNGを生成しました。');
     } catch {
-      if (lifetime.mounted) setMessage('画像を生成できませんでした。もう一度お試しください。');
+      if (work.current === lifetime) setMessage('画像を生成できませんでした。もう一度お試しください。');
     } finally {
-      lifetime.generating = false;
-      if (lifetime.mounted) setGenerating(false);
+      if (work.current === lifetime) {
+        lifetime.generating = false;
+        setGenerating(false);
+      }
     }
   }
 
-  async function shareImage() {
-    if (!image || work.current.image !== image || generating) return;
-    const operation = share(image.file);
-    if (!operation) return;
-    const result = await operation;
-    if (work.current.mounted && work.current.image === image) setMessage(shareResultMessage(result));
+  async function shareImage(event: MouseEvent<HTMLButtonElement>) {
+    const lifetime = work.current;
+    if (!event.nativeEvent.isTrusted || !lifetime || !image || lifetime.image !== image || mediaSharePending) return;
+
+    mediaSharePending = true;
+    setSharing(true);
+    try {
+      const result = await shareMediaPng(image.file, navigator);
+      if (work.current === lifetime && lifetime.image === image) {
+        setMessage(result === 'unsupported'
+          ? 'このブラウザでは画像を共有できません。'
+          : shareResultMessage(result));
+      }
+    } finally {
+      mediaSharePending = false;
+      if (work.current === lifetime) setSharing(false);
+    }
   }
 
   return <>
@@ -114,31 +130,17 @@ function MediaImageActions({ cardRef, sharing, share }: {
         {sharing ? '共有中…' : '共有・保存'}
       </button>}
     </div>
-    {image && <>
-      {!sharing && image.download && <a
-        href={image.download.url}
-        download={image.file.name}
-        onClick={event => {
-          if (!work.current.mounted || work.current.image !== image || sharing) { event.preventDefault(); return; }
-          image.download?.markDownload();
-          setMessage('保存先をご確認ください。反応がない場合は共有・保存または画像の長押しをお試しください。');
-        }}
-        className="planner-button inline-block border border-[#002255] px-3 py-2 text-sm"
-      >ファイルをダウンロード</a>}
-      <div className="mt-4 border border-gray-200 bg-white p-3">
-        <p className="mb-2 text-sm text-gray-700">生成されたPNGの確認</p>
-        <img src={image.download?.url ?? image.dataUrl} alt="生成されたメディア進捗画像" className="w-full border border-gray-200" />
-        <p className="mt-2 text-sm text-gray-700">保存できない場合は、共有・保存から端末の保存先を選ぶか、画像を長押しして保存できるかお試しください。</p>
-      </div>
-    </>}
+    {image && <div className="mt-4 border border-gray-200 bg-white p-3">
+      <p className="mb-2 text-sm text-gray-700">生成されたPNGの確認</p>
+      <img src={image.dataUrl} alt="生成されたメディア進捗画像" className="w-full border border-gray-200" />
+      <p className="mt-2 text-sm text-gray-700">共有を使えない場合は、スマートフォンで画像を長押し、PCで右クリックすると、ブラウザによっては画像を保存できます。</p>
+    </div>}
     <p role="status" aria-live="polite" className="min-h-5 text-sm text-[#002255]">{message}</p>
   </>;
 }
 
 export default function MediaProgressShareModal({ groups, onClose }: Props) {
   const cardRef = useRef<HTMLDivElement>(null);
-  const activeShare = useRef(false);
-  const [sharing, setSharing] = useState(false);
   const [comment, setComment] = useState('');
   const [template, setTemplate] = useState<MediaShareTemplate>('progress');
   const [message, setMessage] = useState('');
@@ -146,16 +148,6 @@ export default function MediaProgressShareModal({ groups, onClose }: Props) {
   const presentation = mediaSharePresentation(groups, template);
   const date = new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' }).format(new Date());
   const imageKey = mediaPngKey(presentation, comment, date, template);
-
-  function share(file: File) {
-    if (activeShare.current) return;
-    activeShare.current = true;
-    setSharing(true);
-    return shareMediaPng(file, navigator).finally(() => {
-      activeShare.current = false;
-      setSharing(false);
-    });
-  }
 
 async function handleCopy() {
   try { await copyText(post); setMessage('投稿文をコピーしました。'); } catch { setMessage('コピーできませんでした。投稿文を選択してコピーしてください。'); }
@@ -170,7 +162,7 @@ return <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate
     <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-4 py-4 sm:px-6"><div><h2 id="media-share-title" className="text-lg font-medium text-[#002255]">メディア進捗を共有</h2><p className="mt-1 text-sm text-gray-600">年間履修計画にあるメディア科目をまとめて共有します。</p></div><button type="button" onClick={onClose} className="planner-button shrink-0 border border-gray-300 px-3 py-2 text-sm" aria-label="共有モーダルを閉じる">閉じる</button></div>
     <div className="space-y-6 p-4 sm:p-6">
       <div>
-        <MediaImageActions key={imageKey} cardRef={cardRef} sharing={sharing} share={share} />
+        <MediaImageActions key={imageKey} cardRef={cardRef} />
         <fieldset className="mb-4"><legend className="text-sm text-gray-700">共有テンプレ</legend><div className="mt-2 flex flex-wrap gap-2"><label className={`cursor-pointer border px-3 py-2 text-sm ${template === 'progress' ? 'border-[#002255] bg-[#eef4fb]' : 'border-gray-300'}`}><input className="mr-1.5" type="radio" name="media-share-template" checked={template === 'progress'} onChange={() => setTemplate('progress')} />進捗のみ</label><label className={`cursor-pointer border px-3 py-2 text-sm ${template === 'progress_with_assessments' ? 'border-[#002255] bg-[#eef4fb]' : 'border-gray-300'}`}><input className="mr-1.5" type="radio" name="media-share-template" checked={template === 'progress_with_assessments'} onChange={() => setTemplate('progress_with_assessments')} />進捗＋試験</label></div></fieldset>
         <label className="mb-3 block text-sm text-gray-700">ひとこと（任意）<textarea value={comment} maxLength={280} rows={2} onChange={event => setComment(event.target.value)} placeholder="例: 少しずつ進めています" className="mt-1 w-full resize-y border border-gray-300 p-2" /></label>
         <div className="overflow-hidden border border-[#d6c6af] bg-[#fffaf3]"><div ref={cardRef} className="bg-[#fffaf3] p-5 text-left text-[#18243b] sm:p-7"><p className="text-xs font-semibold tracking-[0.16em] text-[#a34700]">HOSEI TSUSHIN</p><h3 className="mt-2 text-xl font-semibold tracking-wide text-[#002255]">メディアスクーリング進捗</h3><div className="mt-5"><ProgressGroups groups={presentation} /></div>{comment.trim() && <p className="mt-5 whitespace-pre-wrap border-t border-[#dfd4c5] pt-3 text-sm leading-relaxed">{comment.trim()}</p>}<p className="mt-5 text-right text-xs text-gray-500">{date}</p></div></div>

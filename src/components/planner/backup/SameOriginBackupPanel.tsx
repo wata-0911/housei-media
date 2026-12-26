@@ -431,6 +431,10 @@ export default function SameOriginBackupPanel({ authority, disabled, gradeDraft,
             <button className={action} type="button" disabled={disabled} onClick={() => void runExport(() => authority.legacyOriginals(text => download(text, shareFiles['legacy-originals'][1])))}>{shareFiles['legacy-originals'][0]}</button>
             <button className={action} type="button" disabled={disabled} onClick={() => void runExport(() => authority.authorityOriginal(text => download(text, shareFiles['authority-original'][1])))}>{shareFiles['authority-original'][0]}</button>
           </div>
+          {authority.view().japaneseLiterature && <div className="space-y-2">
+            <p className={help}>旧形式で表現できる状態のときだけ互換バックアップを作成できます。戻すには、そのファイルを復元元に選び、現在の新版原文を保護して照合・確定してください。</p>
+            <button className={action} type="button" disabled={disabled} onClick={() => void runExport(() => authority.exportLegacyCompatibleAuthority(text => download(text, 'hosei-planner-compatible-backup.json')))}>旧互換バックアップを準備</button>
+          </div>}
           {expertOpen && !disabled && <>
             <label className="block text-sm font-medium">共有する復旧用ファイル
               <select className="mt-1 block max-w-full rounded-md border border-slate-300 p-2" value={expertKind} disabled={sharing}

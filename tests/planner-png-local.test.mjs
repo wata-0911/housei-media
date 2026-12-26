@@ -29,40 +29,49 @@ test('keeps the injected reader contract', async () => {
   assert.equal(result.blob, customBlob);
 });
 
-test('a media image keeps its download URL briefly after a tap and disposes unused URLs immediately', async t => {
-  const { createMediaPngDownload } = await import('../src/planner/exports/mediaImageExport.ts');
-  const file = new File([Buffer.from(data, 'base64')], 'メディアスクーリング進捗.png', { type: 'image/png' });
-  const first = createMediaPngDownload(file);
-  const second = createMediaPngDownload(file);
-  let retire;
-  const schedule = t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
-    assert.ok(delay > 0);
-    retire = callback;
+test('media sharing uses the current generated file synchronously and preserves its bytes', async () => {
+  const { shareMediaPng } = await import('../src/planner/exports/mediaImageExport.ts');
+  const { createPngFile } = await import('../src/planner/exports/pngExport.ts');
+  const { blob } = await preparePngData({}, async () => dataUrl);
+  const file = createPngFile(blob, 'メディアスクーリング進捗.png');
+  let sent;
+  const sharing = shareMediaPng(file, {
+    canShare({ files }) { return files.length === 1 && files[0] === file; },
+    async share({ files }) { sent = files[0]; },
   });
-  second.markDownload();
-  first.dispose();
-  await assert.rejects(fetch(first.url));
-  assert.equal(schedule.mock.callCount(), 0);
-  second.dispose();
-  second.dispose();
-  assert.equal(schedule.mock.callCount(), 1);
-  assert.deepEqual(Buffer.from(await (await fetch(second.url)).arrayBuffer()), Buffer.from(data, 'base64'));
-  retire();
-  await assert.rejects(fetch(second.url));
+  assert.equal(sent, file);
+  assert.equal(await sharing, 'completed');
+  assert.equal(sent.name, 'メディアスクーリング進捗.png');
+  assert.equal(sent.type, 'image/png');
+  const bytes = Buffer.from(await sent.arrayBuffer());
+  assert.deepEqual(bytes, Buffer.from(data, 'base64'));
+  assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], [1, 1]);
 });
 
-test('PNG share starts in the user event and distinguishes unavailable, cancelled and failed', async () => {
-  const { sharePngFile, shareResultMessage } = await import('../src/planner/exports/pngExport.ts');
-  const file = new File([Buffer.from(data, 'base64')], 'メディアスクーリング進捗.png', { type: 'image/png' });
-  let synchronous = false;
-  const pending = sharePngFile(file, { canShare: () => true, share: async value => {
-    assert.equal(value.files[0], file);
-    synchronous = true;
-  } });
-  assert.ok(synchronous);
-  assert.equal(await pending, 'completed');
-  assert.match(shareResultMessage('completed'), /保存先をご確認/);
-  assert.equal(await sharePngFile(file, {}), 'unsupported');
-  assert.equal(await sharePngFile(file, { canShare: () => true, share: async () => { throw new DOMException('', 'AbortError'); } }), 'cancelled');
-  assert.equal(await sharePngFile(file, { canShare: () => true, share: async () => { throw new DOMException('', 'NotAllowedError'); } }), 'failed');
+test('media share distinguishes cancellation, failure and unsupported files', async () => {
+  const { shareMediaPng } = await import('../src/planner/exports/mediaImageExport.ts');
+  const file = new File([Buffer.from(data, 'base64')], 'sample.png', { type: 'image/png' });
+  assert.equal(await shareMediaPng(file, {
+    canShare: () => false,
+    share: () => assert.fail('unsupported files must not be shared'),
+  }), 'unsupported');
+  assert.equal(await shareMediaPng(file, {}), 'unsupported');
+  assert.equal(await shareMediaPng(file, {
+    canShare: () => true,
+    async share() { throw new DOMException('', 'AbortError'); },
+  }), 'cancelled');
+  assert.equal(await shareMediaPng(file, {
+    canShare: () => true,
+    async share() { throw new DOMException('', 'NotAllowedError'); },
+  }), 'failed');
+});
+
+test('media image identity changes for comments, templates, and visible progress', async () => {
+  const { mediaPngKey } = await import('../src/planner/exports/mediaImageExport.ts');
+  const first = [{ deliveryCategory: '前期', courses: [], totalLessons: 1, totalVideoCompleted: 0, totalTestCompleted: 0 }];
+  const progress = [{ ...first[0], totalVideoCompleted: 1 }];
+  const key = mediaPngKey(first, '', '2026-12-19', 'progress');
+  assert.notEqual(key, mediaPngKey(first, ' ', '2026-12-19', 'progress'));
+  assert.notEqual(key, mediaPngKey(first, '', '2026-12-19', 'progress_with_assessments'));
+  assert.notEqual(key, mediaPngKey(progress, '', '2026-12-19', 'progress'));
 });

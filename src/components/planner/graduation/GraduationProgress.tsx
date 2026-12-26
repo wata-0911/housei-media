@@ -28,9 +28,11 @@ function SpecialLectureSupplement({ lecture }: { lecture: SpecialLectureProgress
   </section>;
 }
 
-export default function GraduationProgress({ progress, context, onOpenProfile }: { progress: Progress; context?: ConditionContext; onOpenProfile?: () => void }) {
-  const evaluated = progress.cards;
-  const conditions = projectUnresolvedConditions(progress, context);
+export default function GraduationProgress({ progress, context, onOpenProfile, commonCards }: {
+  progress: Progress; context?: ConditionContext; onOpenProfile?: () => void; commonCards?: Progress['cards'];
+}) {
+  const evaluated = commonCards ?? progress.cards;
+  const conditions = commonCards ? null : projectUnresolvedConditions(progress, context);
   return <section aria-labelledby="graduation-progress-heading" className="bg-white border border-gray-200 p-5 sm:p-7">
     <h2 id="graduation-progress-heading" className="text-xl text-[#002255]">卒業要件の部分進捗</h2>
     <div className="mt-3 border-l-4 border-amber-500 bg-amber-50 p-3 text-sm leading-relaxed">
@@ -38,14 +40,15 @@ export default function GraduationProgress({ progress, context, onOpenProfile }:
       <p className="mt-1">対応済み要件の部分的な進捗です。個別項目の「達成」はその項目の評価対象条件についての表示です。すべての表示項目が「達成」でも、未対応・未確認の条件が残る場合があります。</p>
       <p className="mt-1">最終確認は大学の公式ポータルと、ご自身の適用課程に対応する最新の履修要覧で行い、必要に応じて教務へお問い合わせください。各項目の出典もご確認ください。</p>
     </div>
-    <ProfileUnresolvedConditions
+    {commonCards && <p className="mt-3 text-sm text-amber-800">日本文学科はコース未選択です。3コースで根拠と判定が一致する共通要件を表示します。専門区分と卒業の達成判定は保留中です。</p>}
+    {conditions && <ProfileUnresolvedConditions
       projection={conditions}
       onOpenProfile={onOpenProfile}
-    />
+    />}
     <p className="my-3 text-sm text-gray-600">修得済みだけを達成判定に使います。履修中・計画中は参考値です。全体判定には合成しません。</p>
-    {progress.importedContributionCount > 0 && <p className="mb-3 border-l-4 border-emerald-600 bg-emerald-50 p-3 text-sm">照合済みの成績を含みます。成績表の科目行ごとの修得単位を一度だけ算入しています。</p>}
+    {!commonCards && progress.importedContributionCount > 0 && <p className="mb-3 border-l-4 border-emerald-600 bg-emerald-50 p-3 text-sm">照合済みの成績を含みます。成績表の科目行ごとの修得単位を一度だけ算入しています。</p>}
     {
-      progress.referenceProgress.length > 0 && <div className="mb-3 grid gap-3 sm:grid-cols-2">
+      !commonCards && progress.referenceProgress.length > 0 && <div className="mb-3 grid gap-3 sm:grid-cols-2">
         {progress.referenceProgress.map(row => <article key={row.id} className="border border-sky-200 bg-sky-50 p-4">
           <h3 className="font-medium text-[#002255]">{row.label}</h3>
           <p className="mt-2 text-lg"><span className="font-semibold">修得済み {row.earned ?? '—'}</span> / {row.target === null ? '—' : `${row.target}単位`}</p>
@@ -73,9 +76,10 @@ export default function GraduationProgress({ progress, context, onOpenProfile }:
         {row.repeatableCourses && row.repeatableCourses.some(course => !row.specialLectures?.some(lecture => lecture.label === course.label)) && <ul className="mt-3 space-y-1 border-t border-gray-100 pt-2 text-xs text-gray-700">{row.repeatableCourses.filter(course => !row.specialLectures?.some(lecture => lecture.label === course.label)).map(course => <li key={course.label}>{course.label} {course.counted} / {course.limit}単位（{Math.min(course.courses, course.limitCourses)} / {course.limitCourses}回）{course.earned > course.counted ? `。超過${course.earned - course.counted}単位は卒業算入外` : ''}</li>)}</ul>}
         {row.publicCourse && <p className="mt-3 border-t border-gray-100 pt-2 text-xs leading-relaxed text-gray-700">{row.publicCourse.countedCredits} / {row.publicCourse.limitCredits}単位（{row.publicCourse.countedCourses} / {row.publicCourse.limitCourses}科目）{row.publicCourse.excludedCredits > 0 ? `。超過${row.publicCourse.excludedCredits}単位は卒業算入外` : ''}</p>}
         {row.sourceRefs && row.sourceRefs.length > 0 && <div className="mt-3 border-t border-gray-100 pt-2 text-xs leading-relaxed text-gray-600"><p className="font-medium text-[#002255]">根拠</p><ul className="mt-1 space-y-1">{row.sourceRefs.map((source, index) => <li key={`${source.title}-${index}`}>{source.url ? <a className="underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a> : source.title}{source.year ? ` ${source.year}年度` : ''}{source.page ? ` ${source.page}` : ''}</li>)}</ul></div>}
+        {commonCards && row.reason && <p className="mt-2 text-xs text-amber-800">{row.reason}</p>}
         {row.note && <p className="mt-2 break-words text-xs leading-relaxed text-gray-600">{row.note}</p>}
       </article>)}
     </div>
-    <UnresolvedConditions projection={conditions} />
+    {conditions && <UnresolvedConditions projection={conditions} />}
   </section>;
 }

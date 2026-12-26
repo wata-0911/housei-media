@@ -1,4 +1,4 @@
-import type { MediaCourseProgress, Offering, PlannerCatalog, PlannerState } from '../plannerCatalog';
+import type { MediaCourseProgress, Offering, PlannerCatalog, PlannerState, ThesisProgressStatus } from '../plannerCatalog';
 import { initialState } from '../backup/storage';
 import { BACKUP_KEY, STORAGE_KEY, withPlannerWriteLock, type PlannerWriteLocks } from '../backup/storagePrimitives';
 import { createPlannerBackup, parsePlannerBackup, validateBackupState } from '../backup/plannerBackup';
@@ -8,6 +8,8 @@ import { authorityInventoryFailure, PlannerEntryFailure } from './plannerEntryDi
 import { hasImportedMediaEvidence, independentImportedMedia, managedImportedMedia, mediaProgressAccess } from '../gradeImport/importedAchievementCalculations';
 import { schoolingAcademicYear, type ImportedCourseAchievement, type ImportedStudyRecord } from '../gradeImport/gradeImportApply';
 import { isMediaSchooling } from '../progress/mediaSchooling';
+import { japaneseLiteratureScopes, japaneseThesisStatuses } from '../graduation/japaneseLiterature';
+import { stateForScopeChange, setThesisProgressForScope, thesisProgressForScope } from '../graduation/thesisSelection';
 import { AUTHORITY as SEPARATED_AUTHORITY, validTrack } from './atomic-media.mjs';
 
 export const SAME_ORIGIN_AUTHORITY = 'hosei-planner:2026:authority:v2';
@@ -17,6 +19,7 @@ const PORTABLE_FORMAT = {
   4: 'hosei-planner:2026:portable:v4',
   5: 'hosei-planner:2026:portable:v5',
 } as const;
+const JAPANESE_PORTABLE_FORMAT = 'hosei-planner:2026:portable:v6';
 const PROTECTION_FORMAT = 'hosei-planner:2026:originals';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const RECEIPT_MS = 15 * 60 * 1000;
@@ -41,7 +44,12 @@ type IndependentTrack = {
   legacyImport?: ImportedLegacyProof;
 };
 type Track = OfferingTrack | IndependentTrack;
-type Content = { primaryRaw: string; tracks: Track[]; version: keyof typeof PORTABLE_FORMAT };
+type JapaneseLiterature = Readonly<{
+  pending: boolean;
+  unassignedThesis: Exclude<ThesisProgressStatus, 'not_started'> | null;
+  priorAuthority: string | null;
+}>;
+type Content = { primaryRaw: string; tracks: Track[]; version: keyof typeof PORTABLE_FORMAT; japaneseLiterature?: JapaneseLiterature | null };
 type Envelope = Content & { generation: string; legacy: { p: string | null; r: string | null } };
 export type LegacyProgressReview = Readonly<{
   offeringId: string;
@@ -67,6 +75,7 @@ export type AuthorityView = {
   legacyProgressReviews?: readonly LegacyProgressReview[];
   claimedLegacyOfferingIds?: readonly string[];
   generation?: string;
+  japaneseLiterature?: Pick<JapaneseLiterature, 'pending' | 'unassignedThesis'>;
   error: string | null;
 };
 type RestoreReceipt = Readonly<{ protection: string; expiresAt: number; current: { planned: number; official: number; tracks: number };
@@ -340,12 +349,47 @@ function validateContent({ primaryRaw, tracks, version }: Content, catalog: Plan
   return { state, progress, independent: Object.fromEntries(independent), carriedImportedOfferingIds: [...importedClaims] };
 }
 
-function decode(raw: string, catalog: PlannerCatalog) {
-  const value: Envelope = JSON.parse(raw);
-  if (!exact(value, 'generation,legacy,primaryRaw,tracks,version') || ![2, 3, 4, 5].includes(value.version)
+function decodeEnvelope(value: Envelope, catalog: PlannerCatalog) {
+  if (![2, 3, 4, 5].includes(value.version)
     || typeof value.generation !== 'string' || !UUID.test(value.generation)
     || !exact(value.legacy, 'p,r') || !validRaw(value.legacy.p) || !validRaw(value.legacy.r)) throw new Error(formatMessage);
   return { envelope: value, ...validateContent(value, catalog) };
+}
+
+function decodeLegacy(value: Envelope, catalog: PlannerCatalog) {
+  if (!exact(value, 'generation,legacy,primaryRaw,tracks,version')) throw new Error(formatMessage);
+  return decodeEnvelope(value, catalog);
+}
+
+function decode(raw: string, catalog: PlannerCatalog) {
+  const value = JSON.parse(raw);
+  if (value?.version !== 6) return decodeLegacy(value, catalog);
+  if (!exact(value, 'generation,japaneseLiterature,legacy,mediaVersion,primaryRaw,tracks,version')
+    || JSON.stringify(value) !== raw) throw new Error(formatMessage);
+  const jp: JapaneseLiterature = value.japaneseLiterature;
+  if (!exact(jp, 'pending,priorAuthority,unassignedThesis') || typeof jp.pending !== 'boolean'
+    || !validRaw(jp.priorAuthority)
+    || (jp.unassignedThesis !== null && (!japaneseThesisStatuses.includes(jp.unassignedThesis)
+      || (jp.unassignedThesis as ThesisProgressStatus) === 'not_started'))) throw new Error(formatMessage);
+  const { generation, legacy, mediaVersion, primaryRaw, tracks } = value;
+  const data = decodeEnvelope({ generation, legacy, version: mediaVersion, primaryRaw, tracks, japaneseLiterature: jp }, catalog);
+  if (jp.pending && (data.state.selectedScopeId !== null || data.state.thesisSelection !== 'undecided')) throw new Error(formatMessage);
+  if (jp.priorAuthority !== null) decodeLegacy(JSON.parse(jp.priorAuthority), catalog);
+  return data;
+}
+
+function encodeEnvelope(envelope: Envelope) {
+  const { japaneseLiterature, version, ...core } = envelope;
+  return japaneseLiterature
+    ? JSON.stringify({ ...core, version: 6, mediaVersion: version, japaneseLiterature })
+    : JSON.stringify({ generation: core.generation, legacy: core.legacy, primaryRaw: core.primaryRaw, tracks: core.tracks, version });
+}
+
+const portableFormat = (envelope: Envelope) => envelope.japaneseLiterature ? JAPANESE_PORTABLE_FORMAT : PORTABLE_FORMAT[envelope.version];
+
+function isLegacyCompatible(envelope: Envelope) {
+  const jp = envelope.japaneseLiterature;
+  return jp && !jp.pending && jp.unassignedThesis === null;
 }
 
 const identity = (track: Track) => JSON.stringify([
@@ -436,7 +480,8 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
       const heldIndependentRecordIds = independentImportedMedia(state, new Map(catalog.offerings.map(offering => [offering.id, offering])))
         .filter(({ row, record }) => !carriedRecords.has(record.id) && hasLegacyConflict(state, catalog, tracks, row, record))
         .map(({ record }) => record.id);
-      return { raw: current.a, state, progress: data?.progress ?? state.mediaSchoolingProgress, heldMediaOfferingIds,
+      const jp = data?.envelope.japaneseLiterature;
+      return { raw: current.a, state, ...(jp ? { japaneseLiterature: { pending: jp.pending, unassignedThesis: jp.unassignedThesis } } : {}), progress: data?.progress ?? state.mediaSchoolingProgress, heldMediaOfferingIds,
         independentProgress: data?.independent ?? {}, linkedSourceIds, heldIndependentRecordIds,
         carriedImportedOfferingIds: data?.carriedImportedOfferingIds,
         needsIndependentUpgrade: data?.envelope.version === 2,
@@ -454,9 +499,11 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
     return withPlannerWriteLock(async () => {
       await checked(expected);
       if (!isCurrent()) throw new Error(holdMessage);
-      const replacement: Envelope = { generation: crypto.randomUUID(),
-        legacy: { p: expected.p, r: expected.r }, ...(typeof content === 'function' ? content() : content) };
-      const raw = JSON.stringify(replacement);
+      const next = typeof content === 'function' ? content() : content;
+      const japaneseLiterature = next.japaneseLiterature === undefined
+        ? currentData(expected)?.envelope.japaneseLiterature : next.japaneseLiterature;
+      const raw = encodeEnvelope({ generation: crypto.randomUUID(), legacy: { p: expected.p, r: expected.r },
+        ...next, japaneseLiterature });
       decode(raw, catalog);
       // No await is allowed between the final raw comparison and the write.
       if (!isCurrent()) throw new Error(holdMessage);
@@ -476,6 +523,8 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
     const previous = currentData(expected);
     if (!previous && (expected.p !== null || expected.r !== null)) throw new Error('旧保存の保護付き移行が必要です。');
     const previousState = previous?.state ?? initialState();
+    if (previous?.envelope.japaneseLiterature?.pending
+      && (next.selectedScopeId !== null || next.thesisSelection !== 'undecided')) throw new Error(formatMessage);
     if (canonicalBackupJson(next.mediaSchoolingProgress) !== canonicalBackupJson(previousState.mediaSchoolingProgress)) {
       throw new Error('旧進捗の原本は上書きできません。');
     }
@@ -549,6 +598,45 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
     return commit(expected, { primaryRaw: primaryRaw(), tracks, version }, isCurrent);
   }
 
+  type JapaneseEdit = { affiliation: string | null; pending: boolean; applyThesis: boolean } | { thesis: ThesisProgressStatus };
+
+  async function changeJapaneseLiterature(expectedRaw: string | null, edit: JapaneseEdit, isConfirmed: () => boolean) {
+    const expected = current;
+    if (expectedRaw !== expected.a || !isConfirmed()) throw new Error(holdMessage);
+    return commit(expected, () => {
+      const before = currentData(expected);
+      if (!before && (expected.p !== null || expected.r !== null)) throw new Error('旧保存の保護付き移行が必要です。');
+      const existing = before?.envelope.japaneseLiterature;
+      const jp = existing ?? { pending: false, unassignedThesis: null, priorAuthority: expected.a };
+      const previous = before?.state ?? initialState();
+      let state = previous;
+      let japaneseLiterature: JapaneseLiterature;
+      if ('thesis' in edit) {
+        if (!jp.pending || !japaneseThesisStatuses.includes(edit.thesis)) throw new Error(formatMessage);
+        japaneseLiterature = { ...jp, unassignedThesis: edit.thesis === 'not_started' ? null : edit.thesis };
+      } else {
+        if (edit.pending && (edit.affiliation !== null || edit.applyThesis || japaneseLiteratureScopes(catalog).length !== 3)) throw new Error(formatMessage);
+        if (!existing && !edit.pending) throw new Error(formatMessage);
+        state = stateForScopeChange(previous, catalog, edit.affiliation);
+        japaneseLiterature = { ...jp, pending: edit.pending };
+        if (edit.applyThesis) {
+          const scope = edit.affiliation;
+          const unassigned = jp.unassignedThesis;
+          if (scope === null || !japaneseLiteratureScopes(catalog).includes(scope) || unassigned === null) throw new Error(formatMessage);
+          const saved = thesisProgressForScope(previous, catalog, scope);
+          if (saved.status !== 'not_started' && saved.status !== unassigned) {
+            throw new Error('卒論の進捗が異なります。両方の記録を保持し、適用を保留しました。');
+          }
+          state = setThesisProgressForScope(state, catalog, scope, { status: unassigned });
+          japaneseLiterature = { ...japaneseLiterature, unassignedThesis: null };
+        }
+      }
+      return { primaryRaw: before && canonicalBackupJson(state) === canonicalBackupJson(previous)
+        ? before.envelope.primaryRaw : JSON.stringify(state), tracks: before?.envelope.tracks ?? [],
+      version: before?.envelope.version ?? 3, japaneseLiterature };
+    }, isConfirmed);
+  }
+
   const encoder = new TextEncoder();
   const utf8 = (value: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(value);
   const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, index) => byte === b[index]);
@@ -563,18 +651,25 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
     const parsed = JSON.parse(text);
     const previous = currentData(expected)?.envelope;
     let content: Content;
-    if (Object.values(PORTABLE_FORMAT).some(format => format === parsed?.format)) {
+    if (parsed?.format === JAPANESE_PORTABLE_FORMAT || Object.values(PORTABLE_FORMAT).some(format => format === parsed?.format)) {
       if (!exact(parsed, 'envelope,format,sha256') || typeof parsed.envelope !== 'string'
         || parsed.sha256 !== await backupRawDigest(parsed.envelope)) throw new Error(formatMessage);
       const incoming = decode(parsed.envelope, catalog).envelope;
-      if (PORTABLE_FORMAT[incoming.version] !== parsed.format) throw new Error(formatMessage);
+      if (portableFormat(incoming) !== parsed.format) throw new Error(formatMessage);
+      if (previous?.japaneseLiterature && !incoming.japaneseLiterature && (!isLegacyCompatible(previous)
+        || previous.primaryRaw !== incoming.primaryRaw || previous.version !== incoming.version
+        || canonicalBackupJson(previous.tracks) !== canonicalBackupJson(incoming.tracks))) {
+        throw new Error('コース未選択・未割当の卒論記録があるか、従来形式で現在の原文と進捗を保持できません。新版で復旧してください。');
+      }
       if (previous && previous.version >= 4 && incoming.version < previous.version) throw new Error('確認済みの引継ぎを以前の保存形式で置き換えられません。');
       const ids = new Set(incoming.tracks.map(identity));
       if (previous && (previous.tracks.length !== ids.size || !previous.tracks.every(track => ids.has(identity(track))))) {
         throw new Error('バックアップと今の履修回が一致しません。');
       }
       if (!previous && (expected.p !== null || expected.r !== null)) throw new Error('旧保存から先に移行してください。');
-      content = { primaryRaw: incoming.primaryRaw, tracks: incoming.tracks, version: previous?.version === 3 && incoming.version === 2 ? 3 : incoming.version };
+      content = { primaryRaw: incoming.primaryRaw, tracks: incoming.tracks,
+        version: previous?.version === 3 && incoming.version === 2 ? 3 : incoming.version,
+        japaneseLiterature: incoming.japaneseLiterature ?? null };
     } else {
       if (previous) throw new Error('旧形式で新しい保存先を置き換えられません。');
       if (expected.p === null && expected.r !== null) throw new Error(formatMessage);
@@ -596,6 +691,9 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
     if (canonicalBackupJson(present) !== canonicalBackupJson(state)) changed.push('一次Plannerの内容');
     if ((previous?.primaryRaw ?? expected.p) !== content.primaryRaw) changed.push('一次Plannerの保存原文');
     if (canonicalBackupJson(previous?.tracks ?? []) !== canonicalBackupJson(content.tracks)) changed.push('本人履修回と進捗');
+    if (canonicalBackupJson(previous?.japaneseLiterature ?? null) !== canonicalBackupJson(content.japaneseLiterature ?? null)) {
+      changed.push('日本文学科のコース未選択・未割当の卒論・移行前の保存原文');
+    }
     const preview = { protection: JSON.stringify({ format: PROTECTION_FORMAT, ...expected, inputSha256: await backupRawDigest(text) }),
       current: counts(present, previous?.tracks.length ?? 0), incoming: counts(state, content.tracks.length), changed: Object.freeze(changed) };
     admit(expected);
@@ -659,10 +757,22 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
   async function exportAuthority(deliver: (text: string) => void) {
     const before = capture();
     if (!before.a) throw new Error('新しい保存はまだありません。');
-    const version = decode(before.a, catalog).envelope.version;
+    const envelope = decode(before.a, catalog).envelope;
     const sha256 = await backupRawDigest(before.a);
     if (capture().a !== before.a) throw new Error(holdMessage);
-    deliver(JSON.stringify({ format: PORTABLE_FORMAT[version], envelope: before.a, sha256 }));
+    deliver(JSON.stringify({ format: portableFormat(envelope), envelope: before.a, sha256 }));
+  }
+
+  async function exportLegacyCompatibleAuthority(deliver: (text: string) => void) {
+    const before = current;
+    await checked(before);
+    const envelope = currentData(before)?.envelope;
+    if (!envelope || !isLegacyCompatible(envelope)) throw new Error('新版でしか保持できない所属・卒論の記録があります。');
+    const raw = encodeEnvelope({ ...envelope, japaneseLiterature: null });
+    decodeLegacy(JSON.parse(raw), catalog);
+    const sha256 = await backupRawDigest(raw);
+    await checked(before);
+    deliver(JSON.stringify({ format: PORTABLE_FORMAT[envelope.version], envelope: raw, sha256 }));
   }
 
   async function prepareBackupShare(kind: BackupShareKind, token: RestoreReceipt | null) {
@@ -718,7 +828,7 @@ export function openSameOriginAuthority({ store, catalog, locks, isAdmitted, che
     };
   }
 
-  return { view, refresh, save, prepareRestore, protectionFile, verifyRestore, prepareBackupShare,
+  return { view, refresh, save, changeJapaneseLiterature, exportLegacyCompatibleAuthority, prepareRestore, protectionFile, verifyRestore, prepareBackupShare,
     restore, cancelRestore: () => { ++previewSequence; cancelRestore(); }, invalidate, legacyOriginals, legacyBackup, authorityOriginal, exportAuthority };
 }
 

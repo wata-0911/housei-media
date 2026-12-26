@@ -1,5 +1,6 @@
 import type { Offering, PlannerCatalog } from '../plannerCatalog';
 import { createMappingResolver } from '../plannerHelpers';
+import { japaneseLiteratureScopes } from '../graduation/japaneseLiterature';
 
 export type AcademicYearLevel = 1 | 2 | 3 | 4;
 export type YearEligibility = 'eligible' | 'ineligible' | 'unknown';
@@ -61,20 +62,46 @@ function resolveEligibilityYears(offering: Offering, selectedScopeId: string | n
   return { years: first };
 }
 
-export function yearEligibility(offering: Offering, selectedScopeId: string | null, targetYear: AcademicYearLevel, catalog: PlannerCatalog): YearEligibility {
-  const years = resolveEligibilityYears(offering, selectedScopeId, catalog).years;
+function eligibilityForYear(years: EligibilityResolution['years'], targetYear: AcademicYearLevel): YearEligibility {
   if (years === null) return 'unknown';
   return years.includes(targetYear) ? 'eligible' : 'ineligible';
 }
 
+export function yearEligibility(offering: Offering, selectedScopeId: string | null, targetYear: AcademicYearLevel, catalog: PlannerCatalog): YearEligibility {
+  return eligibilityForYear(resolveEligibilityYears(offering, selectedScopeId, catalog).years, targetYear);
+}
+
 /** Uses the same resolution as yearEligibility so the chip cannot contradict filtering. */
 export function eligibilityYearsLabel(offering: Offering, selectedScopeId: string | null, catalog: PlannerCatalog) {
-  const years = resolveEligibilityYears(offering, selectedScopeId, catalog).years;
+  return labelForYears(resolveEligibilityYears(offering, selectedScopeId, catalog).years);
+}
+
+function labelForYears(years: EligibilityResolution['years']) {
   if (years === null) return '履修可能学年: 判定保留';
   const compact = years.length > 1 && years.every((year, index) => index === 0 || year === years[index - 1]! + 1)
     ? `${years[0]}〜${years[years.length - 1]}年`
     : `${years.join('・')}年`;
   return `履修可能学年: ${compact}`;
+}
+
+/**
+ * An explicit Japanese-literature affiliation can veto an offering-wide range.
+ * Keep already unknown ranges unknown until a course is selected.
+ */
+export function createSearchYearAssessment(catalog: PlannerCatalog, selectedScopeId: string | null, japaneseCoursePending: boolean) {
+  const scopes = japaneseCoursePending && selectedScopeId === null ? japaneseLiteratureScopes(catalog) : [];
+  const resolveMappings = createMappingResolver(catalog);
+  return (offering: Offering, targetYear: AcademicYearLevel | null) => {
+    let { years } = resolveEligibilityYears(offering, selectedScopeId, catalog);
+    if (years !== null && scopes.length === 3 && resolveMappings(offering).some(mapping => scopes.includes(mapping.scopeId))) {
+      const offeringYears = years;
+      if (scopes.some(scope => {
+        const scoped = resolveEligibilityYears(offering, scope, catalog).years;
+        return scoped === null || !sameYears(offeringYears, scoped);
+      })) years = null;
+    }
+    return { label: labelForYears(years), eligibility: targetYear === null ? null : eligibilityForYear(years, targetYear) };
+  };
 }
 
 export function filterOfferingsByYear(offerings: Offering[], selectedScopeId: string | null, targetYear: AcademicYearLevel | null, includeUnknown: boolean, catalog: PlannerCatalog) {
