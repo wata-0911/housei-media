@@ -322,6 +322,8 @@ const course = '日本文芸研究特講・現代［戦後文学から日本を�
 const matchedOffering = '04ff86ca-33da-4030-ae9e-6090938ddf7b';
 const matchedName = '社会学(後期メディア)';
 const searchOffering = '0432dfc2-8a48-498d-b754-f030b480f571';
+const searchOfferingButton = frame => frame.getByRole('list', { name: '検索結果', exact: true })
+  .getByRole('button', { name: '計画に追加：経済地理学［Ⅱ］(後期メディア)、後期メディア、後期、科目コード HUG300TD、クラス 60073', exact: true });
 const numeric = value => ({ raw: value === null ? '' : String(value), value });
 const blank = { rawYear: '', year: null, rawTerm: '', term: null, rawDate: '', date: null, rawCredits: '', credits: null, rawGrade: '', grade: null };
 const grade = {
@@ -612,7 +614,7 @@ async function runAd() {
   const input = frame.locator('#course-query');
   await input.fill('60073');
   const prev = await readRaw(frame);
-  const planned = await commit(frame, prev, () => frame.getByRole('button', { name: /（60073）を履修計画に追加/ }).click());
+  const planned = await commit(frame, prev, () => searchOfferingButton(frame).click());
   const backup = await downloadBackup(page, frame);
   const proof = await prepare(page, frame, backup);
   await verify(frame, proof);
@@ -1002,7 +1004,7 @@ async function runGreen({ frame, page, shot, nav, imported, src, independentCard
   await annual.click();
   const search = frame.locator('#course-query');
   await search.fill('60073');
-  let stage = await commit(frame, imported, () => frame.getByRole('button', { name: /（60073）を履修計画に追加/ }).click());
+  let stage = await commit(frame, imported, () => searchOfferingButton(frame).click());
   await media.click();
   const catalogCard = frame.locator('[data-media-offering-id="' + searchOffering + '"]');
   stage = await commit(frame, stage, () => catalogCard.getByRole('button', { name: '14回', exact: true }).click());
